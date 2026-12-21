@@ -1,6 +1,8 @@
 # AndroAIAgent — On-Device AI Agent (Hardware-optimiert für Xiaomi 14T Pro)
 
 > ⚠️ **Wichtiger Hinweis / Disclaimer:** **AndroAIAgent** ist ein **eigenständiges, privates, experimentelles Open-Source-Projekt** und steht in **keiner Verbindung** zu Xiaomi, MediaTek, Google/Android, Hugging Face, Nanbeige, Alibaba/Qwen, Meta, Microsoft, IBM oder `ggml-org/llama.cpp`. Die Nutzung erfolgt auf eigenes Risiko. Lies vor der Nutzung bitte die vollständigen [Haftungsausschlüsse & rechtlichen Hinweise (DISCLAIMER.md)](DISCLAIMER.md).
+>
+> 🤖 **Transparenzhinweis:** Dieses Projekt (Architektur, Quellcode, Tests und Dokumentation) wurde mit einem **KI-Coding-Agenten erstellt**. Bitte prüfe den Code eigenständig vor dem produktiven Einsatz.
 
 **AndroAIAgent** (`v2.2.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
 
@@ -88,4 +90,4 @@ gradle testReleaseUnitTest assembleRelease
 ---
 
 ## English Summary
-**AndroAIAgent** (`de.androaiagent.app`, `v2.2.0`) is an independent, offline-first Android AI agent **hardware-tuned for the Xiaomi 14T Pro** (MediaTek Dimensity 9300+ `1×X4 + 3×X4 + 4×A720`, 12 GB LPDDR5X, ARMv9.2 KleidiAI + OpenMP, 4 decode / 6 prefill threads, `Q8_0` KV-cache, thermal/battery governor, true-black AMOLED UI). It embeds `llama.cpp`, includes a Hugging Face GGUF hub (with Nanbeige 4.3 3B presets), and implements **Progressive-Disclosure MCP** (52 tools across 13 collapsible categories, saving ~95% prompt tokens via flat session-mounted `json_schema` + taint guard). Signed APK is included under [`releases/`](releases/). Provided **"AS IS"** — read [DISCLAIMER.md](DISCLAIMER.md) before use.
+**AndroAIAgent** (`de.androaiagent.app`, `v2.2.0`) is an independent, offline-first Android AI agent **hardware-tuned for the Xiaomi 14T Pro** (MediaTek Dimensity 9300+ `1×X4 + 3×X4 + 4×A720`, 12 GB LPDDR5X, ARMv9.2 KleidiAI + OpenMP, 4 decode / 6 prefill threads, `Q8_0` KV-cache, thermal/battery governor, true-black AMOLED UI). It embeds `llama.cpp`, includes a Hugging Face GGUF hub (with Nanbeige 4.3 3B presets), and implements **Progressive-Disclosure MCP** (52 tools across 13 collapsible categories, saving ~95% prompt tokens via flat session-mounted `json_schema` + taint guard). Signed APK is included under [`releases/`](releases/). **This project was created with an AI coding agent.** Provided **"AS IS"** — read [DISCLAIMER.md](DISCLAIMER.md) before use.

@@ -6,6 +6,9 @@
 
 ## Deutsch
 
+### 0. Hinweis zur Entstehung (KI-Agent)
+Dieses Projekt — einschließlich Architektur, Quellcode, nativer JNI-Anbindung, Tests und Dokumentation — wurde mithilfe eines **KI-Coding-Agenten erstellt**. Trotz automatisierter Tests und Sicherheitsprüfungen kann KI-generierter Code subtile Fehler oder Sicherheitslücken enthalten und sollte vor dem Einsatz eigenständig geprüft werden.
+
 ### 1. Keine Gewährleistung & Haftungsausschluss
 Diese Software (**AndroAIAgent**) ist ein **experimentelles, privates Open-Source-/Community-Projekt** und wird **„wie besehen“ („as is“)** ohne jegliche ausdrückliche oder stillschweigende Gewährleistung bereitgestellt — insbesondere ohne Gewähr für Fehlerfreiheit, Verfügbarkeit, Vollständigkeit, Genauigkeit, Sicherheit oder Eignung für einen bestimmten Zweck.
 
@@ -47,6 +50,9 @@ Die App verzichtet bewusst auf `SEND_SMS`, `CALL_PHONE`, `BIND_ACCESSIBILITY_SER
 ---
 
 ## English
+
+### 0. AI-Generated Project Notice
+This project — including architecture, source code, native JNI glue, unit tests, and documentation — was **created with an AI coding agent**. Despite automated tests and security reviews, AI-generated code may contain subtle bugs or vulnerabilities and should be independently reviewed before use.
 
 ### 1. No Warranty & Limitation of Liability
 **AndroAIAgent** is an **experimental independent project** provided **"AS IS"**, without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose, accuracy, reliability, or non-infringement.
