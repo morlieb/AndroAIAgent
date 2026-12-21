@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shield outline representing hardened local AI agent -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M54,23 L78,32 L78,54 C78,68.5 67.8,80.6 54,85 C40.2,80.6 30,68.5 30,54 L30,32 Z" />
+    <path
+        android:fillColor="#0B1324"
+        android:pathData="M54,28.5 L72.5,35.6 L72.5,53.6 C72.5,65.2 64.5,75 54,79 C43.5,75 35.5,65.2 35.5,53.6 L35.5,35.6 Z" />
+    <!-- Neural diamond spark -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,39 L58.5,50 L69,54 L58.5,58 L54,69 L49.5,58 L39,54 L49.5,50 Z" />
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M54,51 A3,3 0 1,1 53.99,51 Z" />
+</vector>

@@ -1,0 +1,352 @@
+package de.androaiagent.app
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.view.WindowManager
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.EventNote
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentActivity
+import de.androaiagent.app.core.config.EngineMode
+import de.androaiagent.app.core.security.BiometricGate
+import de.androaiagent.app.ui.*
+import java.util.Locale
+
+class MainActivity : FragmentActivity() {
+    private val vm: MainViewModel by viewModels()
+    private var pendingBackupPassphrase: String = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        super.onCreate(savedInstanceState)
+
+        // Hook biometric HITL confirmation
+        vm.biometricHitlHook = { req, callback ->
+            BiometricGate.authenticate(
+                this,
+                title = "Freigabe: ${req.toolName}",
+                subtitle = if (req.tainted) "UNTRUSTED_DATA im Kontext!" else "Aktion bestätigen",
+                onResult = { ok, _ -> callback(ok) }
+            )
+        }
+
+        handleShareIntent(intent)
+
+        setContent {
+            val state by vm.state.collectAsState()
+            val snackbarHostState = remember { SnackbarHostState() }
+
+            // Dynamic FLAG_SECURE screenshot protection
+            LaunchedEffect(state.settings.privacyFlagSecure) {
+                if (state.settings.privacyFlagSecure) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            // Runtime permissions request on first start
+            val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                vm.refreshAll()
+            }
+            LaunchedEffect(Unit) {
+                val needed = buildList {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+                    add(Manifest.permission.READ_CALENDAR)
+                    add(Manifest.permission.WRITE_CALENDAR)
+                }
+                permLauncher.launch(needed.toTypedArray())
+            }
+
+            // SAF document picker (PDF/TXT/MD/CSV/JSON/ICS)
+            val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+                if (uri != null) {
+                    val name = resolveDisplayName(uri) ?: "imported_document.txt"
+                    vm.importDocumentUri(uri, name)
+                }
+            }
+
+            // SAF local GGUF model picker
+            val ggufPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+                if (uri != null) {
+                    val name = resolveDisplayName(uri) ?: "imported_model.gguf"
+                    vm.importLocalGguf(uri, name)
+                }
+            }
+
+            // SAF folder picker (Obsidian vault / Downloads / Docs without broad storage permission)
+            val safTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+                if (uri != null) {
+                    val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "SAF-Ordner" } ?: "SAF-Ordner"
+                    vm.connectSafFolder(uri, label)
+                }
+            }
+
+            // Optional READ_CONTACTS runtime request (draft intents only)
+            val contactsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                vm.refreshMcpAndPermissions()
+            }
+
+            // Encrypted backup export/import
+            val backupExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+                if (uri != null && pendingBackupPassphrase.length >= 6) {
+                    vm.exportEncryptedBackup(uri, pendingBackupPassphrase)
+                    pendingBackupPassphrase = ""
+                }
+            }
+            val backupImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+                if (uri != null && pendingBackupPassphrase.length >= 6) {
+                    vm.importEncryptedBackup(uri, pendingBackupPassphrase)
+                    pendingBackupPassphrase = ""
+                }
+            }
+
+            // Voice input (Android SpeechRecognizer Intent)
+            val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                val spoken = matches?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) vm.sendMessage(spoken)
+            }
+
+            LaunchedEffect(state.snackbarMessage) {
+                state.snackbarMessage?.let { msg ->
+                    snackbarHostState.showSnackbar(msg)
+                    vm.clearSnackbar()
+                }
+            }
+
+            AndroAIAgentTheme {
+                if (state.locked) {
+                    LockScreen {
+                        BiometricGate.authenticate(
+                            this,
+                            title = "AndroAIAgent",
+                            subtitle = "Zum Entsperren authentifizieren",
+                            onResult = { ok, _ -> if (ok) vm.unlockApp() }
+                        )
+                    }
+                } else {
+                    var selectedTab by remember { mutableIntStateOf(0) }
+                    var systemSection by remember { mutableIntStateOf(0) }
+
+                    state.pendingApproval?.let { req ->
+                        ApprovalBottomSheet(req) { approved, edited ->
+                            vm.resolveApproval(approved, edited)
+                        }
+                    }
+
+                    Scaffold(
+                        containerColor = AmoledColors.Background,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        topBar = {
+                            Column(modifier = Modifier.fillMaxWidth().background(AmoledColors.Background)) {
+                                Surface(color = AmoledColors.Surface, tonalElevation = 2.dp) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .statusBarsPadding()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "AndroAIAgent",
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = AmoledColors.TextPrimary
+                                            )
+                                            val sub = when {
+                                                state.loadedModel != null -> "Nativ ARM64 · ${state.loadedModel!!.displayName}"
+                                                state.settings.engineMode == EngineMode.DEMO_MOCK -> "Demo-Modus · Xiaomi 14T Pro"
+                                                state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API -> "Externe API · ${state.settings.networkMode.name}"
+                                                else -> "llama.cpp ARM64 · Xiaomi 14T Pro"
+                                            }
+                                            Text(
+                                                sub,
+                                                fontSize = 11.5.sp,
+                                                color = AmoledColors.Cyan,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (state.settings.progressiveMcpEnabled && state.mcpStats.savingsPercent > 0) {
+                                                Box(modifier = Modifier.clickable {
+                                                    selectedTab = 4
+                                                    systemSection = 4
+                                                }) {
+                                                    StatusBadge("MCP −${state.mcpStats.savingsPercent}%", AmoledColors.Indigo)
+                                                }
+                                            }
+                                            if (state.lastDecodeTps > 0.0) {
+                                                StatusBadge("${String.format("%.1f", state.lastDecodeTps)} t/s", AmoledColors.Cyan)
+                                            }
+                                            StatusBadge(
+                                                if (state.auditChainOk) "SECURE" else "TAMPER!",
+                                                if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson
+                                            )
+                                        }
+                                    }
+                                }
+                                GlobalDownloadBanner(
+                                    dp = state.downloadProgress,
+                                    onCancel = { vm.cancelDownload() }
+                                )
+                            }
+                        },
+                        bottomBar = {
+                            NavigationBar(
+                                containerColor = AmoledColors.Surface,
+                                tonalElevation = 4.dp
+                            ) {
+                                val items = listOf(
+                                    Triple("Chat", Icons.Default.AutoAwesome, 0),
+                                    Triple("Plan", Icons.AutoMirrored.Filled.EventNote, 1),
+                                    Triple("Docs", Icons.Default.Description, 2),
+                                    Triple("Modelle", Icons.Default.Memory, 3),
+                                    Triple("System", Icons.Default.Tune, 4)
+                                )
+                                items.forEach { (label, icon, idx) ->
+                                    NavigationBarItem(
+                                        selected = selectedTab == idx,
+                                        onClick = { selectedTab = idx },
+                                        icon = { Icon(icon, contentDescription = label) },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AmoledColors.Background)
+                                .padding(innerPadding)
+                        ) {
+                            when (selectedTab) {
+                                0 -> ChatTab(
+                                    state = state,
+                                    vm = vm,
+                                    onVoiceInput = {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (vm.activeLang() == "en") Locale.US else Locale.GERMANY)
+                                        }
+                                        runCatching { voiceLauncher.launch(intent) }
+                                    },
+                                    onOpenModelsTab = { selectedTab = 3 }
+                                )
+                                1 -> PlanTab(
+                                    state = state,
+                                    vm = vm,
+                                    onShareIcs = {
+                                        val file = vm.exportIcs()
+                                        runCatching {
+                                            val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", file)
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/calendar"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            startActivity(Intent.createChooser(share, "Export .ics"))
+                                        }
+                                    }
+                                )
+                                2 -> DocsTab(
+                                    state = state,
+                                    vm = vm,
+                                    onPickDocument = {
+                                        docPicker.launch(arrayOf("application/pdf", "text/*", "application/json"))
+                                    },
+                                    onPickSafFolder = {
+                                        safTreePicker.launch(null)
+                                    }
+                                )
+                                3 -> ModelsTab(
+                                    state = state,
+                                    vm = vm,
+                                    onPickLocalGguf = { ggufPicker.launch(arrayOf("*/*")) }
+                                )
+                                4 -> SystemTab(
+                                    state = state,
+                                    vm = vm,
+                                    onExportBackup = { pass ->
+                                        pendingBackupPassphrase = pass
+                                        backupExport.launch("androaiagent-backup.enc.json")
+                                    },
+                                    onImportBackup = { pass ->
+                                        pendingBackupPassphrase = pass
+                                        backupImport.launch(arrayOf("application/json", "*/*"))
+                                    },
+                                    onRequestContactsPerm = {
+                                        contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                    },
+                                    onPickSafFolder = {
+                                        safTreePicker.launch(null)
+                                    },
+                                    initialSection = systemSection
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refreshMcpAndPermissions()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!text.isNullOrBlank()) {
+                vm.receiveSharedText(text)
+            }
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) return c.getString(0)
+            }
+        }
+        return uri.lastPathSegment
+    }
+}

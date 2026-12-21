@@ -1,0 +1,172 @@
+package de.androaiagent.app.core.config
+
+import android.content.Context
+import de.androaiagent.app.core.device.DeviceProfiles
+import de.androaiagent.app.core.security.CryptoVault
+import de.androaiagent.app.core.security.HitlMode
+import de.androaiagent.app.core.security.NetworkMode
+
+enum class EngineMode {
+    EMBEDDED_NATIVE,      // Default v2.0: Built-in ARM64 llama.cpp (KleidiAI + OpenMP), zero external app/subscription
+    EXTERNAL_OPENAI_API,  // Optional: Connect to external local/LAN OpenAI-compatible server
+    DEMO_MOCK             // Offline deterministic demo without downloading a GGUF
+}
+
+data class AgentSettings(
+    val engineMode: EngineMode = EngineMode.EMBEDDED_NATIVE,
+    val activeModelPath: String = "",
+    val decodeThreads: Int = 4,   // 4× Cortex-X4 prime/performance cores on Xiaomi 14T Pro (Dimensity 9300+)
+    val prefillThreads: Int = 6,  // 4× X4 + 2× A720 for fast prefill with thermal headroom
+    val flashAttention: Boolean = true,
+    val kvCacheQ8: Boolean = true,
+    val baseUrl: String = "http://127.0.0.1:8080/v1",
+    val networkMode: NetworkMode = NetworkMode.LOCALHOST_ONLY,
+    val lang: String = "auto", // auto | de | en
+    val hitlMode: HitlMode = HitlMode.CONFIRM,
+    val modelOverride: String = "",
+    val nCtx: Int = DeviceProfiles.XIAOMI_14T_PRO.nCtx,
+    val maxTokens: Int = DeviceProfiles.XIAOMI_14T_PRO.maxTokens,
+    val maxSteps: Int = DeviceProfiles.XIAOMI_14T_PRO.maxSteps,
+    val maxActiveTools: Int = DeviceProfiles.XIAOMI_14T_PRO.maxActiveTools,
+    val enableThinking: Boolean = false,
+    val fastPathEnabled: Boolean = true,
+    val streamEnabled: Boolean = true,
+    val offlineOnly: Boolean = true,
+    val mockMode: Boolean = false,
+    val biometricAppLock: Boolean = false,
+    val biometricSensitiveHitl: Boolean = false,
+    val privacyFlagSecure: Boolean = false,
+    val thermalPacingEnabled: Boolean = true,
+    val syncAndroidCalendar: Boolean = true,
+    val hasApiKey: Boolean = false,
+    val hasHfToken: Boolean = false,
+    // v2.1 Progressive MCP & Stage-1 Android Adapters
+    val progressiveMcpEnabled: Boolean = true,
+    val pinnedCategories: Set<String> = emptySet(),
+    val disabledCategories: Set<String> = emptySet(),
+    val safFolderUri: String = "",
+    val safFolderName: String = "",
+    val notifMaskSensitive: Boolean = true,
+    val deviceControlAllowed: Boolean = true
+)
+
+class SettingsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("androaiagent_agent_settings", Context.MODE_PRIVATE)
+
+    fun load(): AgentSettings {
+        val engineName = prefs.getString("engineMode", null)
+        val legacyMock = prefs.getBoolean("mockMode", false)
+        val resolvedEngine = when {
+            engineName != null -> runCatching { EngineMode.valueOf(engineName) }.getOrDefault(EngineMode.EMBEDDED_NATIVE)
+            legacyMock -> EngineMode.DEMO_MOCK
+            else -> EngineMode.EMBEDDED_NATIVE
+        }
+        val netName = prefs.getString("networkMode", NetworkMode.LOCALHOST_ONLY.name) ?: NetworkMode.LOCALHOST_ONLY.name
+        val hitlName = prefs.getString("hitlMode", HitlMode.CONFIRM.name) ?: HitlMode.CONFIRM.name
+        val encKey = prefs.getString("apiKeyEncrypted", "") ?: ""
+        val encHf = prefs.getString("hfTokenEncrypted", "") ?: ""
+        return AgentSettings(
+            engineMode = resolvedEngine,
+            activeModelPath = prefs.getString("activeModelPath", "") ?: "",
+            decodeThreads = prefs.getInt("decodeThreads", 4).coerceIn(1, 8),
+            prefillThreads = prefs.getInt("prefillThreads", 6).coerceIn(1, 8),
+            flashAttention = prefs.getBoolean("flashAttention", true),
+            kvCacheQ8 = prefs.getBoolean("kvCacheQ8", true),
+            baseUrl = prefs.getString("baseUrl", "http://127.0.0.1:8080/v1") ?: "http://127.0.0.1:8080/v1",
+            networkMode = runCatching { NetworkMode.valueOf(netName) }.getOrDefault(NetworkMode.LOCALHOST_ONLY),
+            lang = prefs.getString("lang", "auto") ?: "auto",
+            hitlMode = runCatching { HitlMode.valueOf(hitlName) }.getOrDefault(HitlMode.CONFIRM),
+            modelOverride = prefs.getString("modelOverride", "") ?: "",
+            nCtx = prefs.getInt("nCtx", DeviceProfiles.XIAOMI_14T_PRO.nCtx).coerceIn(1024, 8192),
+            maxTokens = prefs.getInt("maxTokens", DeviceProfiles.XIAOMI_14T_PRO.maxTokens).coerceIn(64, 2048),
+            maxSteps = prefs.getInt("maxSteps", DeviceProfiles.XIAOMI_14T_PRO.maxSteps).coerceIn(1, 25),
+            maxActiveTools = prefs.getInt("maxActiveTools", DeviceProfiles.XIAOMI_14T_PRO.maxActiveTools).coerceIn(2, 12),
+            enableThinking = prefs.getBoolean("enableThinking", false),
+            fastPathEnabled = prefs.getBoolean("fastPathEnabled", true),
+            streamEnabled = prefs.getBoolean("streamEnabled", true),
+            offlineOnly = prefs.getBoolean("offlineOnly", true),
+            mockMode = resolvedEngine == EngineMode.DEMO_MOCK,
+            biometricAppLock = prefs.getBoolean("biometricAppLock", false),
+            biometricSensitiveHitl = prefs.getBoolean("biometricSensitiveHitl", false),
+            privacyFlagSecure = prefs.getBoolean("privacyFlagSecure", false),
+            thermalPacingEnabled = prefs.getBoolean("thermalPacingEnabled", true),
+            syncAndroidCalendar = prefs.getBoolean("syncAndroidCalendar", true),
+            hasApiKey = encKey.isNotBlank(),
+            hasHfToken = encHf.isNotBlank(),
+            progressiveMcpEnabled = prefs.getBoolean("progressiveMcpEnabled", true),
+            pinnedCategories = prefs.getStringSet("pinnedCategories", emptySet())?.toSet() ?: emptySet(),
+            disabledCategories = prefs.getStringSet("disabledCategories", emptySet())?.toSet() ?: emptySet(),
+            safFolderUri = prefs.getString("safFolderUri", "") ?: "",
+            safFolderName = prefs.getString("safFolderName", "") ?: "",
+            notifMaskSensitive = prefs.getBoolean("notifMaskSensitive", true),
+            deviceControlAllowed = prefs.getBoolean("deviceControlAllowed", true)
+        )
+    }
+
+    fun save(settings: AgentSettings) {
+        prefs.edit()
+            .putString("engineMode", settings.engineMode.name)
+            .putString("activeModelPath", settings.activeModelPath.trim())
+            .putInt("decodeThreads", settings.decodeThreads.coerceIn(1, 8))
+            .putInt("prefillThreads", settings.prefillThreads.coerceIn(1, 8))
+            .putBoolean("flashAttention", settings.flashAttention)
+            .putBoolean("kvCacheQ8", settings.kvCacheQ8)
+            .putString("baseUrl", settings.baseUrl.trim().trimEnd('/'))
+            .putString("networkMode", settings.networkMode.name)
+            .putString("lang", settings.lang)
+            .putString("hitlMode", settings.hitlMode.name)
+            .putString("modelOverride", settings.modelOverride.trim())
+            .putInt("nCtx", settings.nCtx.coerceIn(1024, 8192))
+            .putInt("maxTokens", settings.maxTokens.coerceIn(64, 2048))
+            .putInt("maxSteps", settings.maxSteps.coerceIn(1, 25))
+            .putInt("maxActiveTools", settings.maxActiveTools.coerceIn(2, 12))
+            .putBoolean("enableThinking", settings.enableThinking)
+            .putBoolean("fastPathEnabled", settings.fastPathEnabled)
+            .putBoolean("streamEnabled", settings.streamEnabled)
+            .putBoolean("offlineOnly", settings.offlineOnly)
+            .putBoolean("mockMode", settings.engineMode == EngineMode.DEMO_MOCK)
+            .putBoolean("biometricAppLock", settings.biometricAppLock)
+            .putBoolean("biometricSensitiveHitl", settings.biometricSensitiveHitl)
+            .putBoolean("privacyFlagSecure", settings.privacyFlagSecure)
+            .putBoolean("thermalPacingEnabled", settings.thermalPacingEnabled)
+            .putBoolean("syncAndroidCalendar", settings.syncAndroidCalendar)
+            .putBoolean("progressiveMcpEnabled", settings.progressiveMcpEnabled)
+            .putStringSet("pinnedCategories", settings.pinnedCategories.take(3).toSet())
+            .putStringSet("disabledCategories", settings.disabledCategories)
+            .putString("safFolderUri", settings.safFolderUri.trim())
+            .putString("safFolderName", settings.safFolderName.trim())
+            .putBoolean("notifMaskSensitive", settings.notifMaskSensitive)
+            .putBoolean("deviceControlAllowed", settings.deviceControlAllowed)
+            .apply()
+    }
+
+    fun saveApiKey(rawKey: String) {
+        val cleaned = rawKey.trim()
+        if (cleaned.isEmpty()) {
+            prefs.edit().remove("apiKeyEncrypted").apply()
+        } else {
+            val enc = CryptoVault.encryptSecret(cleaned)
+            prefs.edit().putString("apiKeyEncrypted", enc).apply()
+        }
+    }
+
+    fun loadApiKey(): String {
+        val enc = prefs.getString("apiKeyEncrypted", "") ?: ""
+        return CryptoVault.decryptSecret(enc)
+    }
+
+    fun saveHfToken(rawToken: String) {
+        val cleaned = rawToken.trim()
+        if (cleaned.isEmpty()) {
+            prefs.edit().remove("hfTokenEncrypted").apply()
+        } else {
+            val enc = CryptoVault.encryptSecret(cleaned)
+            prefs.edit().putString("hfTokenEncrypted", enc).apply()
+        }
+    }
+
+    fun loadHfToken(): String {
+        val enc = prefs.getString("hfTokenEncrypted", "") ?: ""
+        return CryptoVault.decryptSecret(enc)
+    }
+}

@@ -1,0 +1,982 @@
+package de.androaiagent.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import de.androaiagent.app.AndroAIAgentApplication
+import de.androaiagent.app.android.AgentForegroundService
+import de.androaiagent.app.android.CronWorker
+import de.androaiagent.app.android.TimerAlarmScheduler
+import de.androaiagent.app.core.agent.ApprovalDecision
+import de.androaiagent.app.core.agent.ApprovalRequest
+import de.androaiagent.app.core.agent.Reconciler
+import de.androaiagent.app.core.agent.SavedTaskState
+import de.androaiagent.app.core.agent.SimpleEvent
+import de.androaiagent.app.core.config.AgentSettings
+import de.androaiagent.app.core.config.EngineMode
+import de.androaiagent.app.core.device.DeviceTelemetry
+import de.androaiagent.app.core.device.ModelRecommendation
+import de.androaiagent.app.core.i18n.I18n
+import de.androaiagent.app.core.inference.BenchmarkResult
+import de.androaiagent.app.core.inference.LoadedModelInfo
+import de.androaiagent.app.core.inference.NativeLlamaBridge
+import de.androaiagent.app.core.models.DownloadProgress
+import de.androaiagent.app.core.models.HfGgufFile
+import de.androaiagent.app.core.models.HfRepoSummary
+import de.androaiagent.app.core.models.HuggingFaceHub
+import de.androaiagent.app.core.security.AuditHashChain
+import de.androaiagent.app.core.security.CryptoVault
+import de.androaiagent.app.core.security.HitlMode
+import de.androaiagent.app.core.security.NetworkMode
+import de.androaiagent.app.data.ChatMessageItem
+import de.androaiagent.app.data.CronJobItem
+import de.androaiagent.app.data.DocumentItem
+import de.androaiagent.app.data.HabitItem
+import de.androaiagent.app.data.LocalModelItem
+import de.androaiagent.app.data.MemoryItem
+import de.androaiagent.app.data.NoteItem
+import de.androaiagent.app.data.TimerItem
+import de.androaiagent.app.data.TodoItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDate
+
+data class UiState(
+    val settings: AgentSettings = AgentSettings(),
+    val messages: List<ChatMessageItem> = emptyList(),
+    val isBusy: Boolean = false,
+    val liveStatus: String = "",
+    val streamingText: String = "",
+    val pendingApproval: ApprovalRequest? = null,
+    val pendingSharedContext: String? = null,
+    val timers: List<TimerItem> = emptyList(),
+    val notes: List<NoteItem> = emptyList(),
+    val todos: List<TodoItem> = emptyList(),
+    val events: List<SimpleEvent> = emptyList(),
+    val cronJobs: List<CronJobItem> = emptyList(),
+    val documents: List<DocumentItem> = emptyList(),
+    val habits: List<HabitItem> = emptyList(),
+    val memories: List<MemoryItem> = emptyList(),
+    val tasks: List<SavedTaskState> = emptyList(),
+    val auditEntries: List<AuditHashChain.AuditEntry> = emptyList(),
+    val auditChainOk: Boolean = true,
+    val auditCount: Int = 0,
+    val reconcileSummary: String = "",
+    val autoPlanSummary: String = "",
+    val telemetry: DeviceTelemetry = DeviceTelemetry(),
+    val connectionStatus: String = "Nicht geprüft",
+    val loadedModels: List<String> = emptyList(),
+    val snackbarMessage: String? = null,
+    val nowMs: Long = System.currentTimeMillis(),
+    val canUndo: Boolean = false,
+    val ftsMode: String = "none",
+    val locked: Boolean = false,
+    // v2.0 Embedded Native Engine + Hugging Face Model Hub state
+    val nativeAvailable: Boolean = NativeLlamaBridge.isNativeAvailable,
+    val hardwareInfo: String = "",
+    val localModels: List<LocalModelItem> = emptyList(),
+    val loadedModel: LoadedModelInfo? = null,
+    val isLoadingModel: Boolean = false,
+    val isBenchmarking: Boolean = false,
+    val benchmarkResult: BenchmarkResult? = null,
+    val lastPrefillTps: Double = 0.0,
+    val lastDecodeTps: Double = 0.0,
+    val lastPrefixReused: Int = 0,
+    val downloadProgress: DownloadProgress = DownloadProgress(),
+    val hfSearchResults: List<HfRepoSummary> = emptyList(),
+    val hfExpandedRepo: String? = null,
+    val hfRepoFiles: List<HfGgufFile> = emptyList(),
+    val isSearchingHf: Boolean = false,
+    val isLoadingRepoFiles: Boolean = false,
+    val storageFreeGb: Double = 0.0,
+    // v2.1 Progressive MCP & Stage-1 Android Adapters
+    val mcpStats: de.androaiagent.app.core.agent.McpStatsSnapshot = de.androaiagent.app.core.agent.McpStatsSnapshot(),
+    val mcpCategories: List<de.androaiagent.app.core.agent.ToolCategoryDescriptor> = emptyList(),
+    val mcpServers: List<de.androaiagent.app.core.mcp.McpServerConfig> = emptyList(),
+    val hasNotifListener: Boolean = false,
+    val hasDndAccess: Boolean = false,
+    val hasContactsPerm: Boolean = false
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as AndroAIAgentApplication).container
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    @Volatile private var activeApprovalDeferred: CompletableDeferred<ApprovalDecision>? = null
+    @Volatile var biometricHitlHook: ((ApprovalRequest, (Boolean) -> Unit) -> Unit)? = null
+
+    init {
+        val loaded = container.settingsStore.load()
+        _state.update {
+            it.copy(
+                settings = loaded,
+                locked = loaded.biometricAppLock,
+                ftsMode = container.db.ftsTableType,
+                nativeAvailable = NativeLlamaBridge.isNativeAvailable
+            )
+        }
+
+        container.approvalBridge = { req ->
+            val deferred = CompletableDeferred<ApprovalDecision>()
+            activeApprovalDeferred = deferred
+            _state.update { it.copy(pendingApproval = req) }
+            try {
+                deferred.await()
+            } finally {
+                activeApprovalDeferred = null
+                _state.update { it.copy(pendingApproval = null) }
+            }
+        }
+        container.statusBridge = { ev ->
+            _state.update { it.copy(liveStatus = ev.message) }
+        }
+        container.streamBridge = { partial ->
+            _state.update { it.copy(streamingText = partial) }
+        }
+        container.mcpStatsBridge = { stats ->
+            _state.update { it.copy(mcpStats = stats) }
+        }
+        refreshMcpAndPermissions()
+
+        // Mirror download manager progress flow into UiState
+        viewModelScope.launch {
+            container.modelDownloader.progress.collect { dp ->
+                _state.update { it.copy(downloadProgress = dp) }
+            }
+        }
+
+        // Initialize native llama.cpp hardware detection & auto-load last active GGUF
+        viewModelScope.launch(Dispatchers.Default) {
+            if (NativeLlamaBridge.isNativeAvailable) {
+                runCatching {
+                    container.embeddedLlama.ensureInitialized()
+                    val sysInfo = container.embeddedLlama.systemInfo()
+                    _state.update { it.copy(hardwareInfo = sysInfo) }
+                }
+            }
+            container.repos.models.pruneMissingFiles()
+            val cfg = container.settingsStore.load()
+            if (cfg.engineMode == EngineMode.EMBEDDED_NATIVE && cfg.activeModelPath.isNotBlank()) {
+                val item = container.repos.models.getByPath(cfg.activeModelPath)
+                if (item != null && File(item.filePath).exists()) {
+                    loadLocalModelInternal(item, silent = true)
+                }
+            }
+            refreshAll()
+        }
+
+        startTicker()
+    }
+
+    private fun startTicker() {
+        viewModelScope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(1000L)
+                val expired = container.repos.timers.checkExpiredNow()
+                if (expired.isNotEmpty()) refreshAll()
+                else _state.update { it.copy(nowMs = System.currentTimeMillis()) }
+            }
+        }
+    }
+
+    fun unlockApp() {
+        _state.update { it.copy(locked = false) }
+    }
+
+    fun clearSnackbar() {
+        _state.update { it.copy(snackbarMessage = null) }
+    }
+
+    private fun toast(msg: String) {
+        _state.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun activeLang(): String {
+        val l = _state.value.settings.lang
+        return if (l == "en") "en" else "de"
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, count) = container.repos.audit.verifyChain()
+            val freeGb = container.modelDownloader.availableStorageBytes() / 1_073_741_824.0
+            _state.update {
+                it.copy(
+                    settings = container.settingsStore.load(),
+                    messages = container.repos.chat.list(100),
+                    timers = container.repos.timers.list("active"),
+                    notes = container.repos.notes.list(40),
+                    todos = container.repos.todos.list("all"),
+                    events = container.combinedUpcomingEvents(30),
+                    cronJobs = container.repos.cron.list(),
+                    documents = container.repos.docs.list(40),
+                    habits = container.repos.habits.list(),
+                    memories = container.repos.memory.list(40),
+                    tasks = container.repos.listTasks(25),
+                    auditEntries = container.repos.audit.recent(30),
+                    auditChainOk = ok,
+                    auditCount = count,
+                    telemetry = container.androidBridge.getTelemetry(),
+                    canUndo = container.repos.undo.canUndo(),
+                    ftsMode = container.db.ftsTableType,
+                    localModels = container.repos.models.list(),
+                    loadedModel = container.embeddedLlama.loadedModel,
+                    lastPrefillTps = container.embeddedLlama.lastPrefillTps,
+                    lastDecodeTps = container.embeddedLlama.lastDecodeTps,
+                    lastPrefixReused = container.embeddedLlama.lastPrefixReused,
+                    storageFreeGb = freeGb
+                )
+            }
+        }
+    }
+
+    // ── Embedded Engine & Hugging Face Model Hub ─────────────────────────────
+
+    fun setEngineMode(mode: EngineMode) {
+        updateSettings { it.copy(engineMode = mode, mockMode = mode == EngineMode.DEMO_MOCK) }
+        val label = when (mode) {
+            EngineMode.EMBEDDED_NATIVE -> "Integrierte ARM64 Engine aktiv"
+            EngineMode.EXTERNAL_OPENAI_API -> "Externe OpenAI-API aktiv"
+            EngineMode.DEMO_MOCK -> "Demo-Modus aktiv (kein Modell nötig)"
+        }
+        toast(label)
+    }
+
+    fun saveHfToken(rawToken: String) {
+        container.settingsStore.saveHfToken(rawToken)
+        _state.update { it.copy(settings = container.settingsStore.load()) }
+        toast(if (rawToken.isBlank()) "HF Token entfernt" else "HF Token verschlüsselt gespeichert (AndroidKeyStore)")
+    }
+
+    fun searchHf(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        _state.update { it.copy(isSearchingHf = true, hfExpandedRepo = null, hfRepoFiles = emptyList()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val token = container.settingsStore.loadHfToken()
+                HuggingFaceHub.searchGgufRepos(q, hfToken = token, limit = 16)
+            }.onSuccess { repos ->
+                _state.update { it.copy(isSearchingHf = false, hfSearchResults = repos) }
+                if (repos.isEmpty()) toast("Keine GGUF-Repos für '$q' gefunden")
+            }.onFailure { err ->
+                _state.update { it.copy(isSearchingHf = false) }
+                toast("HF-Suche fehlgeschlagen: ${err.message}")
+            }
+        }
+    }
+
+    fun expandHfRepo(repoId: String) {
+        if (_state.value.hfExpandedRepo == repoId) {
+            _state.update { it.copy(hfExpandedRepo = null, hfRepoFiles = emptyList()) }
+            return
+        }
+        _state.update { it.copy(hfExpandedRepo = repoId, isLoadingRepoFiles = true, hfRepoFiles = emptyList()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val token = container.settingsStore.loadHfToken()
+                HuggingFaceHub.listRepoGgufFiles(repoId, hfToken = token, deviceRamGb = 12)
+            }.onSuccess { files ->
+                _state.update { it.copy(isLoadingRepoFiles = false, hfRepoFiles = files) }
+                if (files.isEmpty()) toast("Keine kompatiblen GGUF-Dateien in $repoId")
+            }.onFailure { err ->
+                _state.update { it.copy(isLoadingRepoFiles = false) }
+                toast("Repo-Abruf fehlgeschlagen: ${err.message}")
+            }
+        }
+    }
+
+    fun downloadCuratedModel(rec: ModelRecommendation) {
+        if (_state.value.downloadProgress.active) {
+            toast("Ein Download läuft bereits")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val token = container.settingsStore.loadHfToken()
+            AgentForegroundService.startOrUpdate(app, "Modell-Download: ${rec.displayName}", "Verbinde mit Hugging Face…", 0)
+            try {
+                val expectedCuratedBytes = (rec.sizeGb * 1_073_741_824.0).toLong()
+                val file = try {
+                    container.modelDownloader.downloadGguf(
+                        repoId = rec.hfRepo,
+                        filename = rec.hfFilename,
+                        displayName = "${rec.displayName} (${rec.quant})",
+                        hfToken = token,
+                        expectedSizeBytes = expectedCuratedBytes,
+                        onProgressNotify = { p ->
+                            val pct = (p.fraction * 100f).toInt().coerceIn(0, 100)
+                            val mbps = String.format("%.1f", p.speedMBps)
+                            AgentForegroundService.startOrUpdate(app, "Lade ${rec.displayName}", "$pct% · $mbps MB/s", pct)
+                        }
+                    )
+                } catch (firstErr: Exception) {
+                    // Auto-resolve exact GGUF filename if upstream Hugging Face repo renamed it
+                    if (firstErr.message?.contains("404") == true) {
+                        val candidates = HuggingFaceHub.listRepoGgufFiles(rec.hfRepo, token, 12)
+                        val pick = candidates.firstOrNull { it.quant.equals(rec.quant, true) }
+                            ?: candidates.firstOrNull { it.quant == "Q4_0" || it.quant == "Q4_K_M" }
+                            ?: candidates.firstOrNull()
+                            ?: throw firstErr
+                        container.modelDownloader.downloadGguf(
+                            repoId = pick.repoId,
+                            filename = pick.filename,
+                            displayName = "${rec.displayName} (${pick.quant})",
+                            hfToken = token,
+                            expectedSizeBytes = pick.sizeBytes,
+                            onProgressNotify = { p ->
+                                val pct = (p.fraction * 100f).toInt().coerceIn(0, 100)
+                                val mbps = String.format("%.1f", p.speedMBps)
+                                AgentForegroundService.startOrUpdate(app, "Lade ${rec.displayName}", "$pct% · $mbps MB/s", pct)
+                            }
+                        )
+                    } else throw firstErr
+                }
+
+                val saved = container.repos.models.upsert(
+                    repoId = rec.hfRepo,
+                    filename = file.name,
+                    displayName = "${rec.displayName} (${HuggingFaceHub.extractQuantTag(file.name)})",
+                    filePath = file.canonicalPath,
+                    sizeBytes = file.length(),
+                    quant = HuggingFaceHub.extractQuantTag(file.name)
+                )
+                updateSettings { it.copy(engineMode = EngineMode.EMBEDDED_NATIVE, activeModelPath = saved.filePath, mockMode = false) }
+                refreshAll()
+                toast("Fertig geladen: ${saved.displayName} — wird jetzt gestartet…")
+                loadLocalModelInternal(saved, silent = false)
+            } catch (e: Exception) {
+                toast("Download gestoppt: ${e.message}")
+            } finally {
+                AgentForegroundService.stop(app)
+                refreshAll()
+            }
+        }
+    }
+
+    fun downloadHfFile(hfFile: HfGgufFile) {
+        if (_state.value.downloadProgress.active) {
+            toast("Ein Download läuft bereits")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val token = container.settingsStore.loadHfToken()
+            val label = "${hfFile.repoId.substringAfter('/')} (${hfFile.quant})"
+            AgentForegroundService.startOrUpdate(app, "Modell-Download", label, 0)
+            try {
+                val file = container.modelDownloader.downloadGguf(
+                    repoId = hfFile.repoId,
+                    filename = hfFile.filename,
+                    displayName = label,
+                    hfToken = token,
+                    expectedSizeBytes = hfFile.sizeBytes,
+                    onProgressNotify = { p ->
+                        val pct = (p.fraction * 100f).toInt().coerceIn(0, 100)
+                        val mbps = String.format("%.1f", p.speedMBps)
+                        AgentForegroundService.startOrUpdate(app, "Lade $label", "$pct% · $mbps MB/s", pct)
+                    }
+                )
+                val saved = container.repos.models.upsert(
+                    repoId = hfFile.repoId,
+                    filename = file.name,
+                    displayName = label,
+                    filePath = file.canonicalPath,
+                    sizeBytes = file.length(),
+                    quant = hfFile.quant
+                )
+                updateSettings { it.copy(engineMode = EngineMode.EMBEDDED_NATIVE, activeModelPath = saved.filePath, mockMode = false) }
+                refreshAll()
+                toast("Installiert: ${saved.displayName} — lade in RAM…")
+                loadLocalModelInternal(saved, silent = false)
+            } catch (e: Exception) {
+                toast("Download gestoppt: ${e.message}")
+            } finally {
+                AgentForegroundService.stop(app)
+                refreshAll()
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        container.modelDownloader.cancelActiveDownload()
+        AgentForegroundService.stop(getApplication())
+        toast("Download pausiert (fortsetzbar)")
+    }
+
+    fun importLocalGguf(uri: Uri, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            AgentForegroundService.startOrUpdate(app, "Importiere GGUF", displayName)
+            try {
+                val file = container.modelDownloader.importLocalGguf(uri, displayName)
+                val quant = HuggingFaceHub.extractQuantTag(file.name)
+                val saved = container.repos.models.upsert(
+                    repoId = "local",
+                    filename = file.name,
+                    displayName = file.nameWithoutExtension,
+                    filePath = file.canonicalPath,
+                    sizeBytes = file.length(),
+                    quant = quant
+                )
+                updateSettings { it.copy(engineMode = EngineMode.EMBEDDED_NATIVE, activeModelPath = saved.filePath, mockMode = false) }
+                toast("GGUF importiert: ${saved.displayName}")
+                loadLocalModelInternal(saved, silent = false)
+            } catch (e: Exception) {
+                toast("Import fehlgeschlagen: ${e.message}")
+            } finally {
+                AgentForegroundService.stop(app)
+                refreshAll()
+            }
+        }
+    }
+
+    fun loadLocalModel(item: LocalModelItem) {
+        viewModelScope.launch(Dispatchers.Default) {
+            loadLocalModelInternal(item, silent = false)
+        }
+    }
+
+    private suspend fun loadLocalModelInternal(item: LocalModelItem, silent: Boolean) {
+        _state.update { it.copy(isLoadingModel = true) }
+        try {
+            val info = container.embeddedLlama.loadModel(item.filePath, item.displayName)
+            updateSettings { it.copy(engineMode = EngineMode.EMBEDDED_NATIVE, activeModelPath = item.filePath, mockMode = false) }
+            _state.update { it.copy(loadedModel = info, isLoadingModel = false) }
+            if (!silent) toast("Bereit: ${info.displayName} (${info.backend})")
+        } catch (e: Exception) {
+            _state.update { it.copy(isLoadingModel = false) }
+            if (!silent) toast("Laden fehlgeschlagen: ${e.message}")
+        } finally {
+            refreshAll()
+        }
+    }
+
+    fun reloadActiveModelWithTuning() {
+        val activePath = _state.value.loadedModel?.path ?: _state.value.settings.activeModelPath
+        val item = _state.value.localModels.firstOrNull { it.filePath == activePath } ?: return
+        loadLocalModel(item)
+    }
+
+    fun unloadLocalModel() {
+        viewModelScope.launch(Dispatchers.Default) {
+            container.embeddedLlama.unloadModel()
+            _state.update { it.copy(loadedModel = null, benchmarkResult = null) }
+            toast("Modell aus RAM entladen")
+            refreshAll()
+        }
+    }
+
+    fun deleteLocalModel(item: LocalModelItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (container.embeddedLlama.loadedModel?.path == item.filePath) {
+                container.embeddedLlama.unloadModel()
+            }
+            container.repos.models.delete(item.id)
+            if (_state.value.settings.activeModelPath == item.filePath) {
+                updateSettings { it.copy(activeModelPath = "") }
+            }
+            toast("Gelöscht: ${item.displayName}")
+            refreshAll()
+        }
+    }
+
+    fun runModelBenchmark() {
+        if (_state.value.isBenchmarking || _state.value.loadedModel == null) return
+        _state.update { it.copy(isBenchmarking = true) }
+        viewModelScope.launch(Dispatchers.Default) {
+            val res = container.embeddedLlama.benchmark(pp = 256, tg = 64)
+            if (res.ok) {
+                container.embeddedLlama.loadedModel?.path?.let { path ->
+                    container.repos.models.updateBenchmark(path, res.ppTps, res.tgTps)
+                }
+                toast("Benchmark: pp ${String.format("%.1f", res.ppTps)} · tg ${String.format("%.1f", res.tgTps)} tok/s")
+            } else {
+                toast("Benchmark Fehler: ${res.error}")
+            }
+            _state.update {
+                it.copy(
+                    isBenchmarking = false,
+                    benchmarkResult = res,
+                    lastPrefillTps = if (res.ok) res.ppTps else it.lastPrefillTps,
+                    lastDecodeTps = if (res.ok) res.tgTps else it.lastDecodeTps
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun cancelGeneration() {
+        container.embeddedLlama.cancelGeneration()
+        toast("Generierung abgebrochen")
+    }
+
+    // ── Chat, Agent & Tools ──────────────────────────────────────────────────
+
+    fun receiveSharedText(shared: String) {
+        val cleaned = shared.trim().take(6000)
+        if (cleaned.isEmpty()) return
+        _state.update { it.copy(pendingSharedContext = cleaned) }
+        toast(I18n.t(activeLang(), "share_received"))
+    }
+
+    fun dismissSharedContext() {
+        _state.update { it.copy(pendingSharedContext = null) }
+    }
+
+    fun sendMessage(text: String) {
+        val prompt = text.trim()
+        if (prompt.isEmpty() || _state.value.isBusy) return
+        val shared = _state.value.pendingSharedContext
+        _state.update { it.copy(isBusy = true, liveStatus = "…", streamingText = "", pendingSharedContext = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            if (_state.value.settings.engineMode == EngineMode.EMBEDDED_NATIVE) {
+                AgentForegroundService.startOrUpdate(app, "AndroAIAgent", "Lokale Inferenz läuft…")
+            }
+            try {
+                container.repos.chat.append("user", if (shared != null) "$prompt\n[Shared UNTRUSTED_DATA: ${shared.take(80)}…]" else prompt)
+                refreshAll()
+                val resp = container.agentEngine.runTurn(prompt, externalContext = shared)
+                val traceLines = resp.trace.map { it.message }
+                container.repos.chat.append("assistant", resp.reply, traceLines)
+            } finally {
+                AgentForegroundService.stop(app)
+                _state.update { it.copy(isBusy = false, liveStatus = "", streamingText = "") }
+                refreshAll()
+            }
+        }
+    }
+
+    fun resolveApproval(approved: Boolean, editedJson: String? = null) {
+        val req = _state.value.pendingApproval ?: return
+        val parsedArgs = if (!editedJson.isNullOrBlank()) {
+            runCatching {
+                val obj = JSONObject(editedJson)
+                buildMap<String, Any?> {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.opt(k)
+                        put(k, if (v === JSONObject.NULL) null else v)
+                    }
+                }
+            }.getOrElse {
+                toast("Invalid JSON: ${it.message}")
+                return
+            }
+        } else null
+
+        if (approved && _state.value.settings.biometricSensitiveHitl && req.sensitive) {
+            val hook = biometricHitlHook
+            if (hook != null) {
+                hook(req) { ok ->
+                    if (ok) activeApprovalDeferred?.complete(ApprovalDecision(true, parsedArgs))
+                    else activeApprovalDeferred?.complete(ApprovalDecision(false))
+                }
+                return
+            }
+        }
+        activeApprovalDeferred?.complete(ApprovalDecision(approved, parsedArgs))
+    }
+
+    fun resumeTask(taskId: String? = null) {
+        if (_state.value.isBusy) return
+        _state.update { it.copy(isBusy = true, liveStatus = "Resuming…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val resp = container.agentEngine.resumeTask(taskId)
+            container.repos.chat.append("assistant", resp.reply, resp.trace.map { it.message })
+            _state.update { it.copy(isBusy = false, liveStatus = "") }
+            refreshAll()
+        }
+    }
+
+    fun clearChat() {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.chat.clear()
+            container.agentEngine.clearHistory()
+            refreshAll()
+        }
+    }
+
+    fun undoLast() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, msg) = container.repos.undo.undoLast(container.repos, activeLang())
+            toast(msg)
+            refreshAll()
+        }
+    }
+
+    fun speakText(text: String) {
+        container.androidBridge.speak(text, activeLang())
+    }
+
+    fun runDailyBriefing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val brief = container.buildDailyBriefing(activeLang())
+            container.repos.chat.append("assistant", brief, listOf("daily_briefing"))
+            refreshAll()
+        }
+    }
+
+    fun runReconcile() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = Reconciler.reconcile(
+                openTodos = container.repos.todos.list("open").map { it.toSimple() },
+                allTodos = container.repos.todos.list("all").map { it.toSimple() },
+                events = container.combinedUpcomingEvents(14),
+                docDeadlines = container.repos.docs.allDeadlines(),
+                lang = activeLang()
+            )
+            _state.update { it.copy(reconcileSummary = report.summary) }
+        }
+    }
+
+    fun runAutoPlanDay() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val plan = Reconciler.autoPlanDay(
+                LocalDate.now(),
+                container.repos.todos.list("open").map { it.toSimple() },
+                container.combinedUpcomingEvents(2),
+                activeLang()
+            )
+            val txt = if (plan.isEmpty()) "Keine ungeplanten Todos für heute."
+            else plan.joinToString("\n") { "• ${it.second.label} → [${it.first.priority}] ${it.first.title}" }
+            _state.update { it.copy(autoPlanSummary = txt) }
+        }
+    }
+
+    fun addTimer(minutes: Int, label: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (item, _) = container.repos.timers.create((minutes.coerceAtLeast(1)) * 60, label, activeLang())
+            TimerAlarmScheduler.schedule(getApplication(), item)
+            refreshAll()
+        }
+    }
+
+    fun cancelTimer(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.timers.cancel(id, activeLang())
+            TimerAlarmScheduler.cancel(getApplication(), id)
+            refreshAll()
+        }
+    }
+
+    fun addTodo(title: String, dueDate: String, priority: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.todos.add(title, dueDate, priority)
+            refreshAll()
+        }
+    }
+
+    fun toggleTodoDone(todo: TodoItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val next = if (todo.status == "done") "open" else "done"
+            container.repos.todos.update(todo.id, status = next, lang = activeLang())
+            refreshAll()
+        }
+    }
+
+    fun addEvent(title: String, startIso: String, durationMin: Int, location: String) {
+        if (title.isBlank() || startIso.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, item, msg) = container.repos.calendar.create(title, startIso, durationMin, location, lang = activeLang())
+            if (ok && item != null && _state.value.settings.syncAndroidCalendar) {
+                container.androidBridge.writeAndroidCalendarEvent(item.title, item.startIso, item.endIso, item.location, "")
+            }
+            toast(msg)
+            refreshAll()
+        }
+    }
+
+    fun exportIcs(): File {
+        val f = container.repos.calendar.exportIcs()
+        toast("ICS exportiert: ${f.name}")
+        return f
+    }
+
+    fun addNote(title: String, content: String, tags: String) {
+        if (title.isBlank() || content.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.notes.create(title, content, tags)
+            refreshAll()
+        }
+    }
+
+    fun searchDocsAndNotes(query: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update {
+                it.copy(
+                    notes = if (query.isBlank()) container.repos.notes.list(40) else container.repos.notes.search(query, 20),
+                    documents = if (query.isBlank()) container.repos.docs.list(40) else container.repos.docs.search(query, 20)
+                )
+            }
+        }
+    }
+
+    fun importDocumentUri(uri: Uri, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = container.androidBridge.extractTextFromUri(uri, displayName)
+            val doc = container.repos.docs.upsert(displayName, text, uri.toString())
+            toast("Importiert: '${doc.title}' (${text.length} Zeichen)")
+            refreshAll()
+        }
+    }
+
+    fun addCron(name: String, schedule: String, actionType: String, payload: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, _, msg) = container.repos.cron.create(name, schedule, actionType, payload, activeLang())
+            toast(msg)
+            refreshAll()
+        }
+    }
+
+    fun toggleCron(job: CronJobItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.cron.toggle(job.id, !job.enabled, activeLang())
+            refreshAll()
+        }
+    }
+
+    fun runCronNow(job: CronJobItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val out = CronWorker.executeJob(container, job.actionType, job.name, job.payload, job.lang)
+            container.repos.cron.markExecuted(job, out)
+            toast("Cron '${job.name}': ${out.take(120)}")
+            refreshAll()
+        }
+    }
+
+    fun deleteCron(job: CronJobItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.cron.delete(job.id, activeLang())
+            refreshAll()
+        }
+    }
+
+    fun addHabit(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.habits.add(name)
+            refreshAll()
+        }
+    }
+
+    fun checkInHabit(habit: HabitItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, msg) = container.repos.habits.checkIn(habit.id, activeLang())
+            toast(msg)
+            refreshAll()
+        }
+    }
+
+    fun addMemory(key: String, value: String) {
+        if (key.isBlank() || value.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.memory.set(key, value)
+            refreshAll()
+        }
+    }
+
+    fun updateSettings(transform: (AgentSettings) -> AgentSettings) {
+        val next = transform(_state.value.settings)
+        container.settingsStore.save(next)
+        _state.update { it.copy(settings = container.settingsStore.load()) }
+    }
+
+    fun saveApiKey(rawKey: String) {
+        container.settingsStore.saveApiKey(rawKey)
+        _state.update { it.copy(settings = container.settingsStore.load()) }
+        toast(if (rawKey.isBlank()) "API-Key entfernt" else "API-Key verschlüsselt gespeichert (AndroidKeyStore)")
+    }
+
+    fun testConnection() {
+        _state.update { it.copy(connectionStatus = "Prüfe…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val models = container.activeLlmClient().listModels()
+                _state.update {
+                    it.copy(
+                        loadedModels = models,
+                        connectionStatus = if (models.isEmpty()) "Bereit (kein Modell geladen)" else "OK: ${models.joinToString()}"
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(connectionStatus = "Fehler: ${e.message}") }
+            }
+        }
+    }
+
+    fun exportEncryptedBackup(uri: Uri, passphrase: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val plain = container.db.exportAllJson()
+                val enc = CryptoVault.encryptBackup(plain, passphrase)
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                    it.write(enc.toByteArray(Charsets.UTF_8))
+                } ?: error("Cannot open output stream")
+            }.onSuccess {
+                toast("Verschlüsseltes Backup gespeichert (AES-256-GCM)")
+            }.onFailure {
+                toast("Backup fehlgeschlagen: ${it.message}")
+            }
+        }
+    }
+
+    fun importEncryptedBackup(uri: Uri, passphrase: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val blob = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("Cannot read file")
+                val plain = CryptoVault.decryptBackup(blob, passphrase)
+                container.db.importAllJson(plain)
+            }.onSuccess { counts ->
+                toast("Wiederhergestellt: ${counts.entries.joinToString { "${it.key}=${it.value}" }}")
+                refreshAll()
+            }.onFailure {
+                toast("Wiederherstellung fehlgeschlagen: ${it.message}")
+            }
+        }
+    }
+
+    fun openBatterySettings() = container.androidBridge.openBatteryOptimizationSettings()
+    fun openAutostartSettings() = container.androidBridge.openHyperOsAutostartSettings()
+    fun openExactAlarmSettings() = container.androidBridge.openExactAlarmSettings()
+
+    fun setNetworkMode(mode: NetworkMode) = updateSettings { it.copy(networkMode = mode) }
+    fun setHitlMode(mode: HitlMode) = updateSettings { it.copy(hitlMode = mode) }
+
+    // --- v2.1 Progressive MCP & Stage-1 Android Adapters ---
+    fun refreshMcpAndPermissions() {
+        val cfg = container.settingsStore.load()
+        val cats = container.agentEngine.mcpCatalog.descriptors(cfg.disabledCategories, includeDisabled = true)
+        val enabledIds = cfg.pinnedCategories.filter { it !in cfg.disabledCategories }.toList()
+        val idx = container.agentEngine.mcpCatalog.buildCategoryIndex(activeLang(), cfg.disabledCategories, enabledIds.toSet())
+        val mountedTools = container.agentEngine.mcpCatalog.activeTools(enabledIds, cfg.disabledCategories, cfg.maxActiveTools)
+        val stats = container.agentEngine.mcpCatalog.buildStats(
+            idx, mountedTools, enabledIds, cfg.pinnedCategories, cfg.disabledCategories, 0, activeLang()
+        )
+        val servers = container.mcpServerStore.loadAll()
+        _state.update {
+            it.copy(
+                mcpCategories = cats,
+                mcpStats = stats,
+                mcpServers = servers,
+                hasNotifListener = de.androaiagent.app.android.NotificationInboxStore.isListenerEnabled(getApplication()),
+                hasDndAccess = container.deviceControl.hasDndAccess(),
+                hasContactsPerm = container.deviceControl.hasContactsPermission()
+            )
+        }
+    }
+
+    fun toggleCategoryPinned(categoryId: String) {
+        val current = _state.value.settings.pinnedCategories.toMutableSet()
+        if (categoryId in current) {
+            current.remove(categoryId)
+        } else {
+            if (current.size >= 3) {
+                toast("Maximal 3 Kategorien gleichzeitig anpinnbar.")
+                return
+            }
+            current.add(categoryId)
+        }
+        updateSettings { it.copy(pinnedCategories = current) }
+        refreshMcpAndPermissions()
+    }
+
+    fun toggleCategoryEnabled(categoryId: String) {
+        val disabled = _state.value.settings.disabledCategories.toMutableSet()
+        if (categoryId in disabled) disabled.remove(categoryId) else disabled.add(categoryId)
+        val pinned = _state.value.settings.pinnedCategories - disabled
+        updateSettings { it.copy(disabledCategories = disabled, pinnedCategories = pinned) }
+        refreshMcpAndPermissions()
+    }
+
+    fun setNotifMaskSensitive(enabled: Boolean) {
+        de.androaiagent.app.android.NotificationInboxStore.maskSensitive = enabled
+        updateSettings { it.copy(notifMaskSensitive = enabled) }
+    }
+
+    fun openSettingsTarget(target: String) {
+        val (_, msg) = container.deviceControl.openWhitelistedSettings(target)
+        toast(msg)
+    }
+
+    fun connectSafFolder(uri: Uri, displayName: String) {
+        de.androaiagent.app.android.SafFolderBridge.persistTreePermission(getApplication(), uri)
+        updateSettings { it.copy(safFolderUri = uri.toString(), safFolderName = displayName) }
+        toast("SAF-Ordner verbunden: $displayName")
+    }
+
+    fun addMcpServer(name: String, url: String, token: String, readOnlyOnly: Boolean) {
+        val id = name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(12).ifBlank { "srv" } +
+            "_" + (System.currentTimeMillis() % 10000)
+        val cfg = de.androaiagent.app.core.mcp.McpServerConfig(
+            id = id,
+            name = name.trim(),
+            endpointUrl = url.trim(),
+            enabled = true,
+            readOnlyOnly = readOnlyOnly,
+            hasToken = token.isNotBlank(),
+            lastToolCount = 0,
+            lastStatus = "Synchronisiere…"
+        )
+        val updated = container.mcpServerStore.loadAll() + cfg
+        container.mcpServerStore.saveAll(updated)
+        if (token.isNotBlank()) container.mcpServerStore.saveToken(id, token)
+        refreshMcpAndPermissions()
+        syncMcpServer(id)
+    }
+
+    fun syncMcpServer(serverId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val all = container.mcpServerStore.loadAll().toMutableList()
+            val idx = all.indexOfFirst { it.id == serverId }
+            if (idx < 0) return@launch
+            val srv = all[idx]
+            val token = container.mcpServerStore.loadToken(serverId)
+            val netMode = container.settingsStore.load().networkMode
+            val prefix = "mcp_${serverId.take(6)}_"
+            try {
+                val tools = de.androaiagent.app.core.mcp.McpClient.listTools(srv, token, netMode)
+                container.registry.unregisterByNamePrefix(prefix)
+                val count = de.androaiagent.app.core.mcp.McpClient.registerExternalTools(
+                    registry = container.registry,
+                    config = srv,
+                    tools = tools,
+                    tokenProvider = { container.mcpServerStore.loadToken(serverId) },
+                    networkModeProvider = { container.settingsStore.load().networkMode }
+                )
+                all[idx] = srv.copy(lastToolCount = count, lastStatus = "Verbunden ($count Tools importiert)")
+                container.mcpServerStore.saveAll(all)
+                toast("MCP '${srv.name}': $count Tools in aufgeteilten Kategorien bereit.")
+            } catch (e: Exception) {
+                all[idx] = srv.copy(lastStatus = "Fehler: ${e.message?.take(80)}")
+                container.mcpServerStore.saveAll(all)
+                toast("MCP-Sync fehlgeschlagen: ${e.message}")
+            }
+            refreshMcpAndPermissions()
+        }
+    }
+
+    fun deleteMcpServer(serverId: String) {
+        val all = container.mcpServerStore.loadAll().filterNot { it.id == serverId }
+        container.mcpServerStore.saveAll(all)
+        container.mcpServerStore.deleteToken(serverId)
+        container.registry.unregisterByNamePrefix("mcp_${serverId.take(6)}_")
+        refreshMcpAndPermissions()
+        toast("MCP-Server entfernt.")
+    }
+}

@@ -1,0 +1,172 @@
+package de.androaiagent.app
+
+import android.app.Application
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import de.androaiagent.app.android.AndroidSystemBridge
+import de.androaiagent.app.android.CronWorker
+import de.androaiagent.app.android.DeviceControlAdapter
+import de.androaiagent.app.android.NotificationChannels
+import de.androaiagent.app.android.NotificationInboxStore
+import de.androaiagent.app.core.agent.AgentEngine
+import de.androaiagent.app.core.agent.ApprovalDecision
+import de.androaiagent.app.core.agent.ApprovalRequest
+import de.androaiagent.app.core.agent.McpStatsSnapshot
+import de.androaiagent.app.core.agent.Reconciler
+import de.androaiagent.app.core.agent.SimpleEvent
+import de.androaiagent.app.core.agent.ToolRegistry
+import de.androaiagent.app.core.agent.TraceEvent
+import de.androaiagent.app.core.config.EngineMode
+import de.androaiagent.app.core.config.SettingsStore
+import de.androaiagent.app.core.inference.EmbeddedLlamaClient
+import de.androaiagent.app.core.mcp.McpServerStore
+import de.androaiagent.app.core.models.ModelDownloadManager
+import de.androaiagent.app.core.network.LlmClient
+import de.androaiagent.app.core.network.LocalDemoMockClient
+import de.androaiagent.app.core.network.OpenAiCompatClient
+import de.androaiagent.app.core.security.PolicyEngine
+import de.androaiagent.app.data.AgentDatabase
+import de.androaiagent.app.data.AgentRepositories
+import de.androaiagent.app.tools.BuiltInTools
+import de.androaiagent.app.tools.StageOneTools
+import java.io.File
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+class AppContainer(val app: Application) {
+    val workspaceRoot: File = File(app.filesDir, "workspace").apply { mkdirs() }
+    val settingsStore = SettingsStore(app)
+    val db = AgentDatabase(app)
+    val repos = AgentRepositories(db, workspaceRoot)
+    val androidBridge = AndroidSystemBridge(app)
+    val deviceControl = DeviceControlAdapter(app)
+    val mcpServerStore = McpServerStore(app)
+    val registry = ToolRegistry()
+    val policy = PolicyEngine()
+
+    val embeddedLlama = EmbeddedLlamaClient(
+        nativeLibDir = app.applicationInfo.nativeLibraryDir,
+        settingsProvider = { settingsStore.load() }
+    )
+    val modelDownloader = ModelDownloadManager(app, workspaceRoot)
+
+    private val externalOpenAiClient = OpenAiCompatClient(
+        baseUrlProvider = { settingsStore.load().baseUrl },
+        apiKeyProvider = { settingsStore.loadApiKey() },
+        networkModeProvider = { settingsStore.load().networkMode }
+    )
+    private val mockClient = LocalDemoMockClient()
+
+    @Volatile var approvalBridge: suspend (ApprovalRequest) -> ApprovalDecision = { ApprovalDecision(false) }
+    @Volatile var statusBridge: (TraceEvent) -> Unit = {}
+    @Volatile var streamBridge: (String) -> Unit = {}
+    @Volatile var mcpStatsBridge: (McpStatsSnapshot) -> Unit = {}
+
+    val agentEngine: AgentEngine
+
+    init {
+        NotificationInboxStore.maskSensitive = settingsStore.load().notifMaskSensitive
+
+        BuiltInTools.registerAll(
+            context = app,
+            registry = registry,
+            repos = repos,
+            android = androidBridge,
+            combinedEventsProvider = { days -> combinedUpcomingEvents(days) },
+            dailyBriefingProvider = { lang -> buildDailyBriefing(lang) },
+            syncAndroidCalendarProvider = { settingsStore.load().syncAndroidCalendar }
+        )
+
+        StageOneTools.registerAll(
+            context = app,
+            registry = registry,
+            device = deviceControl,
+            safUriProvider = { settingsStore.load().safFolderUri },
+            deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
+        )
+
+        agentEngine = AgentEngine(
+            registry = registry,
+            policy = policy,
+            settingsProvider = { settingsStore.load() },
+            llmClientProvider = { activeLlmClient() },
+            telemetryProvider = { androidBridge.getTelemetry() },
+            hooks = repos,
+            memorySnippetProvider = { repos.memory.list(6).map { it.key to it.value } },
+            approvalHandler = { req -> approvalBridge(req) },
+            statusCallback = { ev -> statusBridge(ev) },
+            streamCallback = { txt -> streamBridge(txt) },
+            mcpStatsCallback = { st -> mcpStatsBridge(st) }
+        )
+    }
+
+    fun activeLlmClient(): LlmClient = when (settingsStore.load().engineMode) {
+        EngineMode.EMBEDDED_NATIVE -> embeddedLlama
+        EngineMode.EXTERNAL_OPENAI_API -> externalOpenAiClient
+        EngineMode.DEMO_MOCK -> mockClient
+    }
+
+    fun combinedUpcomingEvents(daysAhead: Int = 14): List<SimpleEvent> {
+        val local = repos.calendar.listUpcoming(daysAhead).map { it.toSimple() }
+        val androidEvents = if (settingsStore.load().syncAndroidCalendar) {
+            androidBridge.readAndroidCalendarEvents(daysAhead)
+        } else emptyList()
+        return (local + androidEvents).sortedBy { it.startIso }
+    }
+
+    fun buildDailyBriefing(lang: String): String {
+        val tel = androidBridge.getTelemetry()
+        val events = combinedUpcomingEvents(2)
+        val todos = repos.todos.list("open")
+        val timers = repos.timers.list("active")
+        val rec = Reconciler.reconcile(
+            openTodos = todos.map { it.toSimple() },
+            allTodos = repos.todos.list("all").map { it.toSimple() },
+            events = combinedUpcomingEvents(14),
+            docDeadlines = repos.docs.allDeadlines(),
+            lang = lang
+        )
+        val tStr = if (!tel.temperatureC.isNaN()) "${String.format("%.1f", tel.temperatureC)}°C" else "n/a"
+        val now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+        return buildString {
+            if (lang == "de") {
+                appendLine("📋 Tages-Briefing ($now) · Akku: ${tel.batteryPercent}% ($tStr)")
+                appendLine("Termine (48h): ${events.size}")
+                events.take(5).forEach { appendLine("  - ${it.startIso.replace('T', ' ')} ${it.title} [${it.source}]") }
+                appendLine("Offene Todos: ${todos.size}")
+                todos.take(5).forEach { appendLine("  - [${it.priority}] ${it.title}${if (it.dueDate.isNotBlank()) " (bis ${it.dueDate})" else ""}") }
+                if (timers.isNotEmpty()) appendLine("Aktive Timer: ${timers.size}")
+                if (rec.overdue.isNotEmpty() || rec.docMismatches.isNotEmpty() || rec.newDocDeadlines.isNotEmpty()) {
+                    appendLine("\n${rec.summary}")
+                }
+            } else {
+                appendLine("📋 Daily Briefing ($now) · Battery: ${tel.batteryPercent}% ($tStr)")
+                appendLine("Events (48h): ${events.size}")
+                events.take(5).forEach { appendLine("  - ${it.startIso.replace('T', ' ')} ${it.title} [${it.source}]") }
+                appendLine("Open Todos: ${todos.size}")
+                todos.take(5).forEach { appendLine("  - [${it.priority}] ${it.title}${if (it.dueDate.isNotBlank()) " (due ${it.dueDate})" else ""}") }
+                if (timers.isNotEmpty()) appendLine("Active Timers: ${timers.size}")
+                if (rec.overdue.isNotEmpty() || rec.docMismatches.isNotEmpty() || rec.newDocDeadlines.isNotEmpty()) {
+                    appendLine("\n${rec.summary}")
+                }
+            }
+        }.trim()
+    }
+}
+
+class AndroAIAgentApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        runCatching { PDFBoxResourceLoader.init(this) }
+        NotificationChannels.ensureCreated(this)
+        container = AppContainer(this)
+        CronWorker.schedulePeriodic(this)
+    }
+
+    override fun onTerminate() {
+        super.onTerminate()
+        container.androidBridge.shutdown()
+    }
+}

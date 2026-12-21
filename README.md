@@ -1,0 +1,91 @@
+# AndroAIAgent — On-Device AI Agent (Hardware-optimiert für Xiaomi 14T Pro)
+
+> ⚠️ **Wichtiger Hinweis / Disclaimer:** **AndroAIAgent** ist ein **eigenständiges, privates, experimentelles Open-Source-Projekt** und steht in **keiner Verbindung** zu Xiaomi, MediaTek, Google/Android, Hugging Face, Nanbeige, Alibaba/Qwen, Meta, Microsoft, IBM oder `ggml-org/llama.cpp`. Die Nutzung erfolgt auf eigenes Risiko. Lies vor der Nutzung bitte die vollständigen [Haftungsausschlüsse & rechtlichen Hinweise (DISCLAIMER.md)](DISCLAIMER.md).
+
+**AndroAIAgent** (`v2.2.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
+
+---
+
+## 📦 Download (direkt im Repository)
+- **Signierte Release-APK (`v2.2.0`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.2.0-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.2.0-arm64-xiaomi14tpro.apk)
+- **SHA-256:** siehe [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)
+- **Package-ID:** `de.androaiagent.app` *(eigenständig neben früheren Test-Builds installierbar)*
+
+---
+
+## ⚡ Spezielle Hardware-Optimierung für das Xiaomi 14T Pro
+AndroAIAgent ist gezielt auf die Hardware-Architektur und das Thermikprofil des **Xiaomi 14T Pro** abgestimmt:
+
+| Komponente | Spezifikation (Xiaomi 14T Pro) | Konkrete Optimierung in AndroAIAgent |
+| :--- | :--- | :--- |
+| **SoC / CPU** | MediaTek **Dimensity 9300+** All-Big-Core (`1× Cortex-X4 @ 3.4 GHz` + `3× Cortex-X4 @ 2.85 GHz` + `4× Cortex-A720 @ 2.0 GHz`) | **`4 Decode-Threads`** (optimiert für die 4× Cortex-X4-Kerne) & **`6 Prefill-Threads`** (4× X4 + 2× A720 für schnellen Prompt-Prefill mit thermischem Headroom) |
+| **Befehlssatz / Kernels** | **ARMv9.2-A** (i8mm, dotprod, fp16) | Eingebettetes `libggml-cpu-android_armv9.2_2.so` mit **Arm KleidiAI** + **OpenMP** (`libomp.so`) |
+| **Arbeitsspeicher** | **12 GB LPDDR5X** | Kuratierte 1-Tipp-Modelle im Sweetspot **2,5–3,7 GB** (z. B. *Nanbeige 4.3 3B* `Q4_K_M`/`Q6_K`, *Qwen 3.5 4B* `Q4_0`) + **`Q8_0` KV-Cache** & **Flash Attention** |
+| **KV-Cache & Prompt-Effizienz** | CPU-Prefill-Latenz bei langen System-Prompts | **KV-Cache-Prefix-Stabilisierung**: Rolle + eingeklapptes MCP-Verzeichnis + Memory stehen fix am Anfang, wechselnde Tool-Signaturen dahinter |
+| **Thermik & Akku (HyperOS)** | Passive Smartphone-Kühlung unter Dauerlast | Eingebauter **Thermal & Battery Governor**: Warn-Cooldown `1,5 s` ab `40,0 °C`, Critical-Cooldown `5,0 s` ab `43,5 °C`, Energiespar-Drosselung unter `20 %` Akku |
+| **Display** | 144 Hz CrystalRes AMOLED | Reines **`#000000` True-Black AMOLED Material 3 UI** für minimalen Stromverbrauch |
+| **Hintergrund-Stabilität** | HyperOS Doze / Autostart-Management | **1-Tipp-HyperOS-Setup-Hilfe** direkt in der App (*Autostart*, *Akku-Ausnahme*, *App-Info für eingeschränkte Einstellungen*) + Foreground Service für unterbrechungsfreie Downloads |
+
+---
+
+## ✨ Funktionen (`v2.2.0`)
+- **All-in-One lokale Inferenz:** Eingebettetes `llama.cpp` (`arm64-v8a`), optional externe OpenAI-kompatible APIs oder Offline-Demo-Modus.
+- **Hugging Face GGUF Model Hub:** Live-Suche, 1-Tipp-Presets (u. a. **Nanbeige 4.3 3B** `Q4_K_M` / `Q6_K`, Qwen 3.5, Qwen 2.5, Gemma 3, Llama 3.2, Granite, Phi-4-mini), resumable Downloads mit **globalem Fortschrittsbanner** (`%`, `MB`, `MB/s`, `ETA`) über alle Tabs.
+- **Progressive-Disclosure-MCP (spart ~95 % Prompt-Tokens):**
+  - **52 Tools in 13 Kategorien** eingeklappt als kompaktes Level-0-Verzeichnis (~180–260 Tokens statt > 6.500 Tokens volles JSON-Schema).
+  - **Flacher Session-Mount** (`mcp_open` + `mcp_search`): kein fehleranfälliges Doppel-Escaping für 3B-Modelle.
+  - **Hybrid-Fast-Path**, **Auto-Collapse (TTL = 2 Turns)**, **Pin (max. 3)** & **Aktiv-Switch (0 Tokens wenn aus)**.
+  - **Externer Streamable-HTTP-MCP-Client** (JSON-RPC 2.0, SSRF-geschützt, automatischer Read/Write-Split ≤ 6 Tools/Gruppe).
+- **Stufe-1 Android-Adapter (Opt-in, kein Accessibility/Shizuku):**
+  - Benachrichtigungen lesen (`NotificationListenerService`, 40er Ring-Buffer, OTP/TAN-Maskierung, `UNTRUSTED_DATA`).
+  - **SAF-Ordner-Bridge** (`ACTION_OPEN_DOCUMENT_TREE` für Obsidian/Downloads ohne breite Speicher-Permission, Traversal-Guard).
+  - Kontakte + sichere **Entwurfs-Intents** (`ACTION_SENDTO` / `ACTION_DIAL` — niemals stilles `SEND_SMS`/`CALL_PHONE`).
+  - Sanfte Gerätesteuerung (DND, Lautstärke, Taschenlampe, Mediensteuerung, gewhitelistete Android-/HyperOS-Settings).
+- **Produktivität & Langlauf-Aufgaben:** Timer (exakte Alarme), Notizen, Todos + Dokumenten-/Kalender-Abgleich (*Reconciler*), Tagesplaner, Kalender (+ Android-Sync & `.ics`), Cron-Jobs (WorkManager), Habits, Gedächtnis, PDF/TXT/MD/CSV/JSON-Import, Undo & verschlüsselte Backups (PBKDF2 + AES-256-GCM).
+
+## 🏗️ Architektur: Progressive-Disclosure-MCP
+
+```mermaid
+flowchart TD
+    U["Nutzeranfrage"] --> R["Deterministischer Router (0 LLM-Tokens)"]
+    R -->|"Eindeutig"| M1["Top-Kategorie sofort gemountet"]
+    R -->|"Mehrstufig / Extern"| L0["Eingeklapptes MCP-Verzeichnis + mcp_open"]
+    L0 -->|"Taint-Guard prüft UNTRUSTED_DATA"| L1["Flacher Session-Mount ins json_schema"]
+    M1 --> E["Tool-Ausführung (Policy + Approval Sheet)"]
+    L1 --> E
+    E --> TTL["Auto-Collapse (TTL = 2 Turns)"]
+```
+
+Details & die Android-15/16-/HyperOS-Analyse findest du unter [docs/Android_Agent_Befugnisse_und_MCP_Konzept.md](docs/Android_Agent_Befugnisse_und_MCP_Konzept.md).
+
+## 🔐 Sicherheit & Play-Protect-Hinweis
+- Details zur 3-Stufen-Policy-Engine, Taint-Tracking, SHA-256-Audit-Hash-Chain, `AndroidKeyStore`-Vault und Netzwerk-Firewall stehen in [SECURITY.md](SECURITY.md).
+- **Hinweis bei Sideloading:** Weil die App den optionalen `NotificationListenerService` deklariert, kann Google Play Protects *Enhanced Fraud Protection* die APK-Installation aus dem Browser blockieren. Lösungen: **ADB (`adb install -r ...`)** nutzen oder Play Protect nur für die Installation kurz pausieren und direkt danach wieder aktivieren.
+
+## 🛠️ Selbst bauen
+
+Voraussetzungen: **JDK 21**, **Android SDK (API 35)**, **NDK `27.3.13750724`**, **CMake `3.31.6`**, **Gradle 8.8+**.
+
+```bash
+git clone --recursive https://github.com/morlieb/AndroAIAgent.git
+cd AndroAIAgent
+
+# Release-Signing optional über Umgebungsvariablen (niemals Keystore committen!):
+export KEYSTORE_PATH=/pfad/zu/deinem.jks
+export KEYSTORE_PASSWORD="..."
+export KEY_ALIAS="..."
+export KEY_PASSWORD="..."
+
+gradle testReleaseUnitTest assembleRelease
+```
+
+## ⚖️ Lizenz & rechtliche Dokumente
+- [LICENSE](LICENSE) — MIT-Lizenz (Quellcode)
+- [DISCLAIMER.md](DISCLAIMER.md) — **Vollständige Haftungsausschlüsse, KI-/SLM-Hinweise, Marken- & Datenschutz-Disclaimer (DE/EN)**
+- [SECURITY.md](SECURITY.md) — Sicherheitsarchitektur & Meldeweg
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — Drittanbieter-Lizenzen (`llama.cpp`, AndroidX, Compose, PdfBox-Android)
+
+---
+
+## English Summary
+**AndroAIAgent** (`de.androaiagent.app`, `v2.2.0`) is an independent, offline-first Android AI agent **hardware-tuned for the Xiaomi 14T Pro** (MediaTek Dimensity 9300+ `1×X4 + 3×X4 + 4×A720`, 12 GB LPDDR5X, ARMv9.2 KleidiAI + OpenMP, 4 decode / 6 prefill threads, `Q8_0` KV-cache, thermal/battery governor, true-black AMOLED UI). It embeds `llama.cpp`, includes a Hugging Face GGUF hub (with Nanbeige 4.3 3B presets), and implements **Progressive-Disclosure MCP** (52 tools across 13 collapsible categories, saving ~95% prompt tokens via flat session-mounted `json_schema` + taint guard). Signed APK is included under [`releases/`](releases/). Provided **"AS IS"** — read [DISCLAIMER.md](DISCLAIMER.md) before use.

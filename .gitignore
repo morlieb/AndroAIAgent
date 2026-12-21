@@ -1,0 +1,40 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+app/.cxx/
+*.class
+*.log
+
+# Android local config & secrets (NEVER commit!)
+local.properties
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.env
+.env*
+
+# Generated scratch APKs / build outputs (final release APK lives under releases/)
+dist/
+*.apk
+!releases/*.apk
+*.aab
+*.ap_
+captures/
+output.json
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Native caches
+*.o
+*.so
+CMakeFiles/
+CMakeCache.txt
