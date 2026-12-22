@@ -140,6 +140,21 @@ object HybridDispatcher {
             }
         }
 
+        if (Regex("\\b(taschenlampe|flashlight|torch)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+            if (!Regex("\\b(wie|warum|was\\s+ist|erklär|how|why|what\\s+is|explain)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+                val turnOff = Regex("\\b(aus|ausschalten|ausmachen|deaktivier|off|disable|stop)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                val turnOn = Regex("\\b(an|ein|einschalten|anmachen|aktivier|on|enable|turn\\s+on|switch\\s+on|flash|blink)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                val dur = parseDurationSeconds(text)
+                if (turnOff && !turnOn) {
+                    return FastPathMatch("set_flashlight", mapOf("enabled" to false))
+                } else if (turnOn || dur != null) {
+                    val args = linkedMapOf<String, Any>("enabled" to true)
+                    if (dur != null) args["duration_seconds"] = dur.coerceIn(1, 300)
+                    return FastPathMatch("set_flashlight", args)
+                }
+            }
+        }
+
         if (timerWordRegex.containsMatchIn(text)) {
             if (Regex("\\b(wie|warum|was\\s+ist|erklär|how|why|what\\s+is|explain)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) return null
             val dur = parseDurationSeconds(text)

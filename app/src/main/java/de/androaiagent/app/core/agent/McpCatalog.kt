@@ -190,10 +190,10 @@ class McpCatalog(private val registry: ToolRegistry) {
             "habits" to Meta("Gewohnheiten", "Habits", "Habits tracken & abhaken", "Track & check in habits", CategoryRisk.NORMAL),
             "memory" to Meta("Gedächtnis", "Memory", "Fakten speichern & abrufen", "Save & search memory", CategoryRisk.NORMAL),
             "utils" to Meta("Helfer", "Utilities", "Rechner, Einheiten, Briefing", "Calc, units, daily briefing", CategoryRisk.SAFE_READ),
-            "android" to Meta("Android System", "Android System", "Status, Benachrichtigung, TTS, Wecker", "Status, notify, TTS, alarm", CategoryRisk.HIGH_RISK),
+            "android" to Meta("Android System", "Android System", "Akku/Status, Push, TTS, Wecker", "Battery/status, notify, TTS, alarm", CategoryRisk.HIGH_RISK),
             "notifications" to Meta("Benachrichtigungen", "Notifications", "Eingehende Nachrichten lesen (untrusted)", "Read incoming notifications", CategoryRisk.SAFE_READ),
             "comms" to Meta("Kommunikation", "Communications", "Kontakte & SMS/Mail/Anruf-Entwürfe", "Contacts & SMS/email/call drafts", CategoryRisk.HIGH_RISK),
-            "device" to Meta("Gerätesteuerung", "Device Control", "DND, Lautstärke, Lampe, Medien, Settings", "DND, volume, torch, media, settings", CategoryRisk.HIGH_RISK)
+            "device" to Meta("Gerätesteuerung", "Device Control", "DND, Lautstärke, Taschenlampe, Medien, Settings", "DND, volume, flashlight/torch, media, settings", CategoryRisk.HIGH_RISK)
         )
 
         fun estimateTokens(text: String): Int = ceil(text.length / CHARS_PER_TOKEN).toInt().coerceAtLeast(1)

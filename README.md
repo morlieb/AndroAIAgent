@@ -4,14 +4,14 @@
 >
 > 🤖 **Transparenzhinweis:** Dieses Projekt (Architektur, Quellcode, Tests und Dokumentation) wurde mit einem **KI-Coding-Agenten erstellt**. Bitte prüfe den Code eigenständig vor dem produktiven Einsatz.
 
-**AndroAIAgent** (`v2.4.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
+**AndroAIAgent** (`v2.4.1`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
 
 ---
 
 ## 📦 Download (direkt im Repository)
-- **Signierte Release-APK (`v2.4.0`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.4.0-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.4.0-arm64-xiaomi14tpro.apk)
+- **Signierte Release-APK (`v2.4.1`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.4.1-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.4.1-arm64-xiaomi14tpro.apk)
 - **SHA-256:** siehe [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)
-- **Package-ID:** `de.androaiagent.app` *(direkt als In-Place-Update über `v2.3.0` installierbar)*
+- **Package-ID:** `de.androaiagent.app` *(direkt als In-Place-Update über `v2.3.0`/`v2.4.0` installierbar)*
 
 ---
 
@@ -30,8 +30,9 @@ AndroAIAgent ist gezielt auf die Hardware-Architektur und das Thermikprofil des 
 
 ---
 
-## ✨ Funktionen (`v2.4.0`)
-- **3-Stufen MCP-Routing & isolierter `seq_id=1` Subagent (NEU in `v2.4.0`):**
+## ✨ Funktionen (`v2.4.1`)
+- **Hotfixes in `v2.4.1`:** Taschenlampen-Fast-Path inkl. optionalem **`duration_seconds` Auto-Aus**, klarere `device`-/(`flashlight/torch`) & `android`-Kategoriebeschreibung, bereits geöffnete Kategorien werden im `mcp_open`-Schema per `enum` gesperrt (kein Loop mehr!), Anti-Halluzinations-Regel (`[OBSERVATION:...:ok=true]`), gekürzter Verlaufseinschub und volle 7 Tools bei Einzel-Mount.
+- **3-Stufen MCP-Routing & isolierter `seq_id=1` Subagent (`v2.4.0`):**
   - **Stufe 0 (Multi-Kategorie-Router):** Erkennt kombinierte Anfragen (z. B. *„Mails prüfen und Termin eintragen“* → `[notifications, calendar]`) mit **0 LLM-Tokens** und überspringt Begrüßungen/Smalltalk.
   - **Stufe 1 (`seq_id=1` KV-Cache-Subagent):** Mehrdeutige Aufgaben werden kontextfrei in einem eigenen `llama.cpp`-KV-Slot (`n_seq_max = 2`, `kv_unified = true`, `+512` Reserve-Tokens, **0 MB Extra-RAM**) geroutet — der Haupt-KV-Cache auf `seq_id=0` bleibt zu 100 % erhalten.
   - **Stufe 2 (Ephemeres Menü-Pruning):** Alte erfolgreiche `mcp_open`/`mcp_search`-Turns werden automatisch aus dem Arbeitskontext entfernt.

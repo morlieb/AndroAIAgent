@@ -175,4 +175,80 @@ class MultiCategoryAndPruningTests {
         assertEquals("Hallo! Ich helfe lokal.", r2.reply)
         assertEquals("Greeting must not invoke MCP subagent", 1, subagentCalls)
     }
+
+    @Test
+    fun testFlashlightFastPath() {
+        val m1 = de.androaiagent.app.core.agent.HybridDispatcher.match("turn on flashlight for 5 seconds", "en")
+        assertNotNull(m1)
+        assertEquals("set_flashlight", m1?.toolName)
+        assertEquals(true, m1?.args?.get("enabled"))
+        assertEquals(5, m1?.args?.get("duration_seconds"))
+
+        val m2 = de.androaiagent.app.core.agent.HybridDispatcher.match("schalte die Taschenlampe für 10 Sekunden ein", "de")
+        assertNotNull(m2)
+        assertEquals("set_flashlight", m2?.toolName)
+        assertEquals(true, m2?.args?.get("enabled"))
+        assertEquals(10, m2?.args?.get("duration_seconds"))
+
+        val m3 = de.androaiagent.app.core.agent.HybridDispatcher.match("flashlight off", "en")
+        assertNotNull(m3)
+        assertEquals("set_flashlight", m3?.toolName)
+        assertEquals(false, m3?.args?.get("enabled"))
+
+        val m4 = de.androaiagent.app.core.agent.HybridDispatcher.match("wie funktioniert eine Taschenlampe?", "de")
+        assertNull(m4)
+    }
+
+    @Test
+    fun testMcpOpenSchemaExcludesAlreadyMountedCategories() = runBlocking {
+        val reg = sampleRegistry()
+        var capturedOpenEnum: List<String> = emptyList()
+        val fakeClient = object : LlmClient {
+            override suspend fun listModels() = listOf("fake")
+            override suspend fun chatCompletion(
+                messages: List<Pair<String, String>>,
+                model: String?,
+                maxTokens: Int,
+                temperature: Double,
+                stop: List<String>,
+                responseFormat: JSONObject?,
+                enableThinking: Boolean,
+                stream: Boolean,
+                onToken: ((String) -> Unit)?,
+                onRetry: ((String, Int, Int) -> Unit)?
+            ): CompletionResult {
+                val oneOf = responseFormat?.optJSONObject("json_schema")?.optJSONObject("schema")?.optJSONArray("oneOf")
+                if (oneOf != null) {
+                    for (i in 0 until oneOf.length()) {
+                        val v = oneOf.getJSONObject(i)
+                        val act = v.optJSONObject("properties")?.optJSONObject("action")?.optString("const")
+                        if (act == McpCatalog.META_OPEN) {
+                            val arr = v.optJSONObject("properties")?.optJSONObject("category")?.optJSONArray("enum")
+                            if (arr != null) capturedOpenEnum = (0 until arr.length()).map { arr.getString(it) }
+                        }
+                    }
+                }
+                return CompletionResult(
+                    content = """{"action":"final_answer","message":"OK"}""",
+                    finishReason = "stop",
+                    model = "fake",
+                    tokensPerSec = 20.0,
+                    elapsedMs = 20L
+                )
+            }
+        }
+        val engine = AgentEngine(
+            registry = reg,
+            policy = PolicyEngine(),
+            settingsProvider = {
+                AgentSettings(progressiveMcpEnabled = true, fastPathEnabled = false, thermalPacingEnabled = false)
+            },
+            llmClientProvider = { fakeClient },
+            telemetryProvider = { DeviceTelemetry(batteryPercent = 80, isCharging = true, temperatureC = 30.0) },
+            hooks = noOpHooks()
+        )
+        engine.runTurn("Timer 5 Minuten stellen", forceSlm = true)
+        assertFalse("Already mounted 'timer' must NOT be offered in mcp_open enum: $capturedOpenEnum", "timer" in capturedOpenEnum)
+        assertTrue("Unmounted 'notes' should still be in mcp_open enum", "notes" in capturedOpenEnum)
+    }
 }

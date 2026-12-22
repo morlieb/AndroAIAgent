@@ -147,12 +147,14 @@ class AgentEngine(
         // Static prefix first (maximizes llama.cpp KV-cache reuse on Xiaomi 14T Pro CPU)
         val staticHead = if (lang == "de") {
             "Du bist ein lokaler, sicherer KI-Assistent (AndroAIAgent). Antworte auf Deutsch.\n" +
-                "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur mit gültiger category) oder 'final_answer'.\n" +
+                "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur mit nicht geöffneter category) oder 'final_answer'.\n" +
+                "Behaupte NIEMALS, eine Aktion ausgeführt oder eingereiht zu haben, ohne echtes '[OBSERVATION:...:ok=true]' in diesem Auftrag.\n" +
                 "Bei Begrüßungen oder allgemeinen Fragen ('was kannst du?') antworte direkt per 'final_answer' anhand der Kategorien unten.\n" +
                 "$mcpIndex$memBlock"
         } else {
             "You are a concise, secure local AI assistant (AndroAIAgent). Reply in English.\n" +
-                "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (must include valid category), or 'final_answer'.\n" +
+                "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (only for a non-open category), or 'final_answer'.\n" +
+                "NEVER claim you executed or queued an action without a real '[OBSERVATION:...:ok=true]' in this task.\n" +
                 "For greetings or capability questions ('how can you assist?'), reply directly with 'final_answer' using the categories below.\n" +
                 "$mcpIndex$memBlock"
         }
@@ -390,10 +392,13 @@ class AgentEngine(
 
         val effectiveMaxSteps = (customMaxSteps ?: settings.maxSteps).coerceIn(1, 50)
         val task = hooks.createTask(userPrompt, lang, effectiveMaxSteps)
+        val cappedHistory = history.takeLast(4).map { (r, c) ->
+            r to if (r == "assistant") truncate(c, 350) else truncate(c, 220)
+        }
         return runSlmLoop(
             taskId = task.id,
             userPrompt = userPrompt,
-            workingInit = (history.takeLast(4) + ("user" to fullUserText)).toMutableList(),
+            workingInit = (cappedHistory + ("user" to fullUserText)).toMutableList(),
             startStep = 1,
             maxSteps = effectiveMaxSteps,
             seenCallsInit = mutableSetOf(),
@@ -529,9 +534,15 @@ class AgentEngine(
         fun buildTurnTools(): Triple<List<ToolSpec>, List<ToolSpec>, String> {
             return if (useProgressive) {
                 val mountedIds = mountState.mountedIds()
-                val mountedTools = mcpCatalog.activeTools(mountedIds, disabledCats, settings.maxActiveTools.coerceIn(4, 10))
+                val effMaxTools = if (mountedIds.size == 1) {
+                    maxOf(settings.maxActiveTools, 8).coerceIn(4, 10)
+                } else {
+                    settings.maxActiveTools.coerceIn(4, 10)
+                }
+                val mountedTools = mcpCatalog.activeTools(mountedIds, disabledCats, effMaxTools)
+                val unmountedIds = availableCatIds.filter { it !in mountedIds }
                 val metaTools = buildList {
-                    if (availableCatIds.isNotEmpty()) add(mcpCatalog.openMetaTool(availableCatIds, lang))
+                    if (unmountedIds.isNotEmpty()) add(mcpCatalog.openMetaTool(unmountedIds, lang))
                     if (includeSearchMeta) add(mcpCatalog.searchMetaTool())
                 }
                 val index = mcpCatalog.buildCategoryIndex(lang, disabledCats, mountedIds.toSet())
@@ -683,11 +694,13 @@ class AgentEngine(
                 val targetCat = parsed.args["category"]?.toString()?.trim().orEmpty()
                 val mcpSig = canonicalSignature(McpCatalog.META_OPEN, mapOf("category" to targetCat))
                 if (targetCat.isEmpty()) emptyMcpOpenCount++
-                if (!seenCallsInit.add(mcpSig) || emptyMcpOpenCount >= 2) {
+                if (!seenCallsInit.add(mcpSig) || emptyMcpOpenCount >= 2 || targetCat in mountState.mountedIds()) {
+                    val unmounted = availableCatIds.filter { it !in mountState.mountedIds() }
+                    val openNames = mountedTools.joinToString(", ") { it.name }.ifBlank { "-" }
                     val hint = if (lang == "en") {
-                        "Stop repeating '${McpCatalog.META_OPEN}' with '$targetCat'. Pick one valid category ID from [${availableCatIds.joinToString(", ")}] or reply now using 'final_answer'."
+                        "Stop repeating '${McpCatalog.META_OPEN}' with '$targetCat' (already checked/open). Open tools now: [$openNames]. Other categories: [${unmounted.joinToString(", ")}]. Use an open tool or reply honestly with 'final_answer'."
                     } else {
-                        "Wiederhole '${McpCatalog.META_OPEN}' nicht mit '$targetCat'. Wähle eine gültige Kategorie aus [${availableCatIds.joinToString(", ")}] oder antworte direkt mit 'final_answer'."
+                        "Wiederhole '${McpCatalog.META_OPEN}' nicht mit '$targetCat' (bereits geprüft/offen). Aktuell offen: [$openNames]. Weitere Kategorien: [${unmounted.joinToString(", ")}]. Nutze ein offenes Tool oder antworte ehrlich per 'final_answer'."
                     }
                     emit(trace, "loop_breaker", hint)
                     working.add("assistant" to JSONObject().put("action", McpCatalog.META_OPEN).put("category", targetCat).toString())

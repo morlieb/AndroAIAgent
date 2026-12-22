@@ -11,6 +11,8 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.KeyEvent
@@ -76,7 +78,10 @@ class DeviceControlAdapter(private val context: Context) {
         }
     }
 
-    fun setTorch(enabled: Boolean): Pair<Boolean, String> {
+    private val torchHandler = Handler(Looper.getMainLooper())
+    private var pendingTorchOff: Runnable? = null
+
+    fun setTorch(enabled: Boolean, durationSeconds: Int = 0): Pair<Boolean, String> {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         return try {
             val camId = cm.cameraIdList.firstOrNull { id ->
@@ -85,8 +90,21 @@ class DeviceControlAdapter(private val context: Context) {
                 val flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                 flash && facing == CameraCharacteristics.LENS_FACING_BACK
             } ?: return false to "Keine Rückkamera mit Blitz gefunden."
+            pendingTorchOff?.let { torchHandler.removeCallbacks(it) }
+            pendingTorchOff = null
             cm.setTorchMode(camId, enabled)
-            true to if (enabled) "Taschenlampe AN." else "Taschenlampe AUS."
+            if (enabled && durationSeconds > 0) {
+                val secs = durationSeconds.coerceIn(1, 300)
+                val offTask = Runnable {
+                    runCatching { cm.setTorchMode(camId, false) }
+                    pendingTorchOff = null
+                }
+                pendingTorchOff = offTask
+                torchHandler.postDelayed(offTask, secs * 1000L)
+                true to "Taschenlampe AN (auto-aus nach ${secs}s)."
+            } else {
+                true to if (enabled) "Taschenlampe AN." else "Taschenlampe AUS."
+            }
         } catch (e: Exception) {
             false to "Taschenlampe nicht verfügbar: ${e.message}"
         }

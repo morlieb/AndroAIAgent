@@ -223,15 +223,20 @@ object StageOneTools {
                 name = "set_flashlight",
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
-                descriptionDe = "Schaltet die Taschenlampe ein oder aus.",
-                descriptionEn = "Turns flashlight torch on or off.",
-                params = listOf(ToolParam("enabled", "boolean", required = true)),
-                keywordsDe = listOf("taschenlampe", "licht", "lampe"),
-                keywordsEn = listOf("flashlight", "torch", "light"),
+                descriptionDe = "Schaltet die Taschenlampe ein oder aus (optional duration_seconds für Auto-Aus).",
+                descriptionEn = "Turns flashlight / torch on or off (optional duration_seconds auto-off).",
+                params = listOf(
+                    ToolParam("enabled", "boolean", required = true),
+                    ToolParam("duration_seconds", "integer", required = false, minInt = 1, maxInt = 300)
+                ),
+                keywordsDe = listOf("taschenlampe", "licht", "lampe", "blitz"),
+                keywordsEn = listOf("flashlight", "torch", "light", "flash"),
                 handler = { args, _ ->
                     if (!deviceControlAllowedProvider()) ToolResult(false, "Gerätesteuerung ist in den Einstellungen deaktiviert.")
                     else {
-                        val (ok, msg) = device.setTorch((args["enabled"] as? Boolean) ?: true)
+                        val enabled = (args["enabled"] as? Boolean) ?: true
+                        val dur = (args["duration_seconds"] as? Number)?.toInt() ?: 0
+                        val (ok, msg) = device.setTorch(enabled, dur)
                         ToolResult(ok, msg)
                     }
                 }
