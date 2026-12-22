@@ -26,6 +26,7 @@ import de.androaiagent.app.core.network.OpenAiCompatClient
 import de.androaiagent.app.core.security.PolicyEngine
 import de.androaiagent.app.data.AgentDatabase
 import de.androaiagent.app.data.AgentRepositories
+import de.androaiagent.app.data.JobQueueRepository
 import de.androaiagent.app.tools.BuiltInTools
 import de.androaiagent.app.tools.StageOneTools
 import java.io.File
@@ -37,6 +38,7 @@ class AppContainer(val app: Application) {
     val settingsStore = SettingsStore(app)
     val db = AgentDatabase(app)
     val repos = AgentRepositories(db, workspaceRoot)
+    val jobQueue = JobQueueRepository(db)
     val androidBridge = AndroidSystemBridge(app)
     val deviceControl = DeviceControlAdapter(app)
     val mcpServerStore = McpServerStore(app)
@@ -163,6 +165,9 @@ class AndroAIAgentApplication : Application() {
         NotificationChannels.ensureCreated(this)
         container = AppContainer(this)
         CronWorker.schedulePeriodic(this)
+        if (container.jobQueue.listPending().any { it.requiresCharging }) {
+            de.androaiagent.app.android.JobQueueWorker.schedule(this, requiresCharging = true)
+        }
     }
 
     override fun onTerminate() {

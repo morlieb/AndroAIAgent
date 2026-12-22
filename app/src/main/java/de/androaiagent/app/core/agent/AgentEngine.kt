@@ -146,11 +146,13 @@ class AgentEngine(
         // Static prefix first (maximizes llama.cpp KV-cache reuse on Xiaomi 14T Pro CPU)
         val staticHead = if (lang == "de") {
             "Du bist ein lokaler, sicherer KI-Assistent (AndroAIAgent). Antworte auf Deutsch.\n" +
-                "Wähle genau eine Aktion pro Schritt: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' oder 'final_answer'.\n" +
+                "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur mit gültiger category) oder 'final_answer'.\n" +
+                "Bei Begrüßungen oder allgemeinen Fragen ('was kannst du?') antworte direkt per 'final_answer' anhand der Kategorien unten.\n" +
                 "$mcpIndex$memBlock"
         } else {
             "You are a concise, secure local AI assistant (AndroAIAgent). Reply in English.\n" +
-                "Choose exactly one action per step: an open tool, '${McpCatalog.META_OPEN}', or 'final_answer'.\n" +
+                "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (must include valid category), or 'final_answer'.\n" +
+                "For greetings or capability questions ('how can you assist?'), reply directly with 'final_answer' using the categories below.\n" +
                 "$mcpIndex$memBlock"
         }
         val mountedBlock = if (mountedTools.isNotEmpty()) {
@@ -229,7 +231,8 @@ class AgentEngine(
         tainted: Boolean,
         lang: String,
         trace: MutableList<TraceEvent>,
-        executionId: String
+        executionId: String,
+        pauseOnApproval: Boolean = false
     ): Triple<Boolean, ToolResult, String> {
         hooks.getIdempotency(executionId)?.let { cached ->
             return Triple(true, cached, "IDEMPOTENT_REPLAY")
@@ -246,6 +249,11 @@ class AgentEngine(
 
         var finalArgs = verdict.sanitizedArgs
         if (verdict.requiresConfirmation) {
+            if (pauseOnApproval) {
+                val msg = if (lang == "en") "Job paused: tool '$toolName' requires your approval."
+                else "Job pausiert: Tool '$toolName' benötigt deine Freigabe."
+                return Triple(false, ToolResult(false, msg), "PAUSED_APPROVAL")
+            }
             val preview = spec.previewBuilder?.invoke(finalArgs, lang)
                 ?: JSONObject(finalArgs).toString(2)
             val req = ApprovalRequest(
@@ -292,7 +300,11 @@ class AgentEngine(
     suspend fun runTurn(
         userPrompt: String,
         externalContext: String? = null,
-        forceSlm: Boolean = false
+        forceSlm: Boolean = false,
+        customMaxSteps: Int? = null,
+        shouldContinue: () -> Boolean = { true },
+        onStepProgress: (Int, Int, String) -> Unit = { _, _, _ -> },
+        pauseOnApproval: Boolean = false
     ): AgentResponse {
         val settings = settingsProvider()
         policy.offlineOnly = settings.offlineOnly
@@ -331,21 +343,31 @@ class AgentEngine(
             }
         }
 
-        val task = hooks.createTask(userPrompt, lang, settings.maxSteps)
+        val effectiveMaxSteps = (customMaxSteps ?: settings.maxSteps).coerceIn(1, 50)
+        val task = hooks.createTask(userPrompt, lang, effectiveMaxSteps)
         return runSlmLoop(
             taskId = task.id,
             userPrompt = userPrompt,
             workingInit = (history.takeLast(4) + ("user" to fullUserText)).toMutableList(),
             startStep = 1,
-            maxSteps = settings.maxSteps,
+            maxSteps = effectiveMaxSteps,
             seenCallsInit = mutableSetOf(),
             taintedInit = tainted,
             lang = lang,
-            trace = trace
+            trace = trace,
+            shouldContinue = shouldContinue,
+            onStepProgress = onStepProgress,
+            pauseOnApproval = pauseOnApproval
         )
     }
 
-    suspend fun resumeTask(taskId: String? = null): AgentResponse {
+    suspend fun resumeTask(
+        taskId: String? = null,
+        customMaxSteps: Int? = null,
+        shouldContinue: () -> Boolean = { true },
+        onStepProgress: (Int, Int, String) -> Unit = { _, _, _ -> },
+        pauseOnApproval: Boolean = false
+    ): AgentResponse {
         val task = if (taskId.isNullOrBlank()) hooks.getLatestPausedTask() else hooks.getTask(taskId)
         if (task == null) {
             return AgentResponse("No paused task found." , lastLang, aborted = true)
@@ -362,17 +384,21 @@ class AgentEngine(
         val seenArr = stateObj.optJSONArray("seen") ?: JSONArray()
         for (i in 0 until seenArr.length()) seen.add(seenArr.optString(i))
         val tainted = stateObj.optBoolean("tainted", false)
+        val effMax = (customMaxSteps ?: task.maxSteps).coerceIn(task.step + 1, 50)
 
         return runSlmLoop(
             taskId = task.id,
             userPrompt = task.goal,
             workingInit = msgs,
             startStep = task.step + 1,
-            maxSteps = task.maxSteps,
+            maxSteps = effMax,
             seenCallsInit = seen,
             taintedInit = tainted,
             lang = task.lang,
-            trace = mutableListOf()
+            trace = mutableListOf(),
+            shouldContinue = shouldContinue,
+            onStepProgress = onStepProgress,
+            pauseOnApproval = pauseOnApproval
         )
     }
 
@@ -396,7 +422,10 @@ class AgentEngine(
         seenCallsInit: MutableSet<String>,
         taintedInit: Boolean,
         lang: String,
-        trace: MutableList<TraceEvent>
+        trace: MutableList<TraceEvent>,
+        shouldContinue: () -> Boolean = { true },
+        onStepProgress: (Int, Int, String) -> Unit = { _, _, _ -> },
+        pauseOnApproval: Boolean = false
     ): AgentResponse {
         val settings = settingsProvider()
         val client = llmClientProvider()
@@ -460,7 +489,17 @@ class AgentEngine(
             buildStaticSystemPrefix(activeTools, lang, useTagFallback)
         }
 
+        var emptyMcpOpenCount = 0
         for (step in startStep..maxSteps) {
+            if (!shouldContinue()) {
+                val pauseMsg = if (lang == "en") "Paused at step ${step - 1}/$maxSteps (waiting for charger)."
+                else "Pausiert bei Schritt ${step - 1}/$maxSteps (wartet aufs Ladegerät)."
+                emit(trace, "paused", pauseMsg)
+                hooks.saveTask(taskId, "paused_charging", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = pauseMsg)
+                return AgentResponse(pauseMsg, lang, false, lastModel, step - 1, trace, paused = true, taskId = taskId)
+            }
+            onStepProgress(step, maxSteps, "Schritt $step/$maxSteps")
+
             var effMaxTokens = settings.maxTokens
             var effCtx = settings.nCtx
             if (settings.thermalPacingEnabled) {
@@ -553,16 +592,35 @@ class AgentEngine(
 
             val parsed = SchemaProtocol.parseModelAction(completion.content, activeNames, paramMap)
             if (parsed.action == "final_answer") {
-                val reply = parsed.message.ifBlank { completion.content.trim() }
+                val baseReply = parsed.message.ifBlank { SchemaProtocol.stripThinkingBlocks(completion.content).trim() }
+                val reply = if (completion.finishReason == "length") {
+                    emit(trace, "truncated", "Output hit maxTokens ($effMaxTokens).")
+                    val note = if (lang == "en") "\n\n*(Reply reached token limit $effMaxTokens — connect charger or raise maxTokens for longer answers.)*"
+                    else "\n\n*(Antwort erreichte Token-Limit $effMaxTokens — mit Ladegerät oder höherem maxTokens gibt es mehr Platz.)*"
+                    baseReply + note
+                } else baseReply
                 history.add("user" to userPrompt)
                 history.add("assistant" to reply)
                 hooks.saveTask(taskId, "completed", step, serializeState(working, seenCallsInit, tainted), lastReply = reply)
                 return AgentResponse(reply, lang, false, lastModel, step, trace, taskId = taskId)
             }
 
-            // Progressive MCP meta-actions (zero double-escaping!)
+            // Progressive MCP meta-actions (guarded by loop breaker!)
             if (useProgressive && parsed.action == McpCatalog.META_OPEN) {
-                val targetCat = parsed.args["category"]?.toString().orEmpty()
+                val targetCat = parsed.args["category"]?.toString()?.trim().orEmpty()
+                val mcpSig = canonicalSignature(McpCatalog.META_OPEN, mapOf("category" to targetCat))
+                if (targetCat.isEmpty()) emptyMcpOpenCount++
+                if (!seenCallsInit.add(mcpSig) || emptyMcpOpenCount >= 2) {
+                    val hint = if (lang == "en") {
+                        "Stop repeating '${McpCatalog.META_OPEN}' with '$targetCat'. Pick one valid category ID from [${availableCatIds.joinToString(", ")}] or reply now using 'final_answer'."
+                    } else {
+                        "Wiederhole '${McpCatalog.META_OPEN}' nicht mit '$targetCat'. Wähle eine gültige Kategorie aus [${availableCatIds.joinToString(", ")}] oder antworte direkt mit 'final_answer'."
+                    }
+                    emit(trace, "loop_breaker", hint)
+                    working.add("assistant" to JSONObject().put("action", McpCatalog.META_OPEN).put("category", targetCat).toString())
+                    working.add("user" to "[OBSERVATION:${McpCatalog.META_OPEN}:ok=false]\n$hint")
+                    continue
+                }
                 val res = mountState.open(targetCat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
                 emit(trace, "mcp", res.message)
                 hooks.logAudit(
@@ -602,7 +660,14 @@ class AgentEngine(
             }
 
             val execId = "$taskId-$step-${sig.take(8)}"
-            val (execOk, res, code) = executeWithPolicy(parsed.action, parsed.args, userPrompt, lastModel, tainted, lang, trace, execId)
+            val (execOk, res, code) = executeWithPolicy(
+                parsed.action, parsed.args, userPrompt, lastModel, tainted, lang, trace, execId,
+                pauseOnApproval = pauseOnApproval
+            )
+            if (!execOk && code == "PAUSED_APPROVAL") {
+                hooks.saveTask(taskId, "paused_waiting_approval", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = res.summary)
+                return AgentResponse(res.summary, lang, false, lastModel, step - 1, trace, paused = true, taskId = taskId)
+            }
             if (res.tainted) tainted = true
 
             // Keep used category alive; auto-collapse unused categories after TTL turns

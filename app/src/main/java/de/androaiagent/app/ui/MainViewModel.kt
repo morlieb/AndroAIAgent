@@ -104,7 +104,10 @@ data class UiState(
     val mcpServers: List<de.androaiagent.app.core.mcp.McpServerConfig> = emptyList(),
     val hasNotifListener: Boolean = false,
     val hasDndAccess: Boolean = false,
-    val hasContactsPerm: Boolean = false
+    val hasContactsPerm: Boolean = false,
+    // v2.3 Charging-Only Job Queue
+    val queuedJobs: List<de.androaiagent.app.data.QueuedJobItem> = emptyList(),
+    val isRunningJobQueue: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -874,6 +877,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mcpCategories = cats,
                 mcpStats = stats,
                 mcpServers = servers,
+                queuedJobs = container.jobQueue.listAll(50),
+                telemetry = container.androidBridge.getTelemetry(),
                 hasNotifListener = de.androaiagent.app.android.NotificationInboxStore.isListenerEnabled(getApplication()),
                 hasDndAccess = container.deviceControl.hasDndAccess(),
                 hasContactsPerm = container.deviceControl.hasContactsPermission()
@@ -978,5 +983,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.registry.unregisterByNamePrefix("mcp_${serverId.take(6)}_")
         refreshMcpAndPermissions()
         toast("MCP-Server entfernt.")
+    }
+
+    // --- v2.3 Charging-Only Job Queue (10–50 turns) ---
+    fun refreshJobQueue() {
+        _state.update {
+            it.copy(
+                queuedJobs = container.jobQueue.listAll(50),
+                telemetry = container.androidBridge.getTelemetry()
+            )
+        }
+    }
+
+    fun enqueueJob(
+        prompt: String,
+        title: String = "",
+        requiresCharging: Boolean = true,
+        maxSteps: Int = 25,
+        priority: String = "normal"
+    ) {
+        val item = container.jobQueue.enqueue(prompt, title, requiresCharging, maxSteps, priority)
+        de.androaiagent.app.android.JobQueueWorker.schedule(getApplication(), requiresCharging)
+        refreshJobQueue()
+        toast(
+            if (requiresCharging) "⚡ Job eingereiht (startet am Ladegerät, max. ${item.maxSteps} Turns)."
+            else "Job eingereiht (max. ${item.maxSteps} Turns)."
+        )
+    }
+
+    fun runQueuedJobNow(jobId: String, forceOverride: Boolean = false) {
+        val job = container.jobQueue.get(jobId) ?: return
+        if (_state.value.isRunningJobQueue) {
+            toast("Warteschlange läuft bereits.")
+            return
+        }
+        _state.update { it.copy(isRunningJobQueue = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val status = de.androaiagent.app.android.JobQueueWorker.executeSingleJob(
+                    container = container,
+                    job = job,
+                    forceOverride = forceOverride,
+                    onProgress = { refreshJobQueue() }
+                )
+                if (status == "paused_charging") {
+                    de.androaiagent.app.android.JobQueueWorker.schedule(getApplication(), true)
+                    toast("Job wartet aufs Ladegerät.")
+                } else if (status == "waiting_approval") {
+                    toast("Job pausiert — Freigabe nötig.")
+                } else if (status == "completed") {
+                    toast("Job abgeschlossen: ${job.title}")
+                }
+            } finally {
+                _state.update { it.copy(isRunningJobQueue = false) }
+                refreshJobQueue()
+            }
+        }
+    }
+
+    fun runJobQueueNow(forceOverride: Boolean = false) {
+        if (_state.value.isRunningJobQueue) return
+        _state.update { it.copy(isRunningJobQueue = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                de.androaiagent.app.android.JobQueueWorker.runQueueSweep(container, forceOverride)
+            } finally {
+                _state.update { it.copy(isRunningJobQueue = false) }
+                refreshJobQueue()
+            }
+        }
+    }
+
+    fun deleteQueuedJob(jobId: String) {
+        container.jobQueue.delete(jobId)
+        refreshJobQueue()
+        toast("Job entfernt.")
+    }
+
+    fun clearFinishedJobs() {
+        container.jobQueue.clearFinished()
+        refreshJobQueue()
+        toast("Erledigte Jobs bereinigt.")
     }
 }

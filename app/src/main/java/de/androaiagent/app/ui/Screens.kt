@@ -433,6 +433,16 @@ fun ChatTab(
                     maxLines = 4,
                     modifier = Modifier.weight(1f)
                 )
+                AnimatedVisibility(visible = input.isNotBlank() && !state.isBusy) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            vm.enqueueJob(prompt = input, requiresCharging = true, maxSteps = 25, priority = "normal")
+                            input = ""
+                        }
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = "In Lade-Queue (25 Turns)", tint = AmoledColors.Amber)
+                    }
+                }
                 FilledIconButton(
                     onClick = {
                         if (state.isBusy) {
@@ -1038,13 +1048,16 @@ fun SystemTab(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("Cron & Tasks", "14T Pro & HyperOS", "Sicherheit & Backup", "Externe API", "MCP & Tools").forEachIndexed { i, lbl ->
+                    listOf("Cron & Tasks", "14T Pro & HyperOS", "Sicherheit & Backup", "Externe API", "MCP & Tools", "Jobs ⚡").forEachIndexed { i, lbl ->
                         FilterChip(selected = section == i, onClick = { section = i }, label = { Text(lbl, fontSize = 12.sp) })
                     }
                 }
             }
 
             when (section) {
+                5 -> {
+                    item { JobQueueSection(state = state, vm = vm) }
+                }
                 4 -> {
                     item {
                         McpToolsSection(
@@ -1380,7 +1393,7 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
 }
 
 @Composable
-private fun EmptyCard(text: String) {
+fun EmptyCard(text: String) {
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),

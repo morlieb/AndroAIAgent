@@ -1,1 +1,1 @@
-7a9a63d521297a8d5a9ff2fb6e3da480cb399230f850c1b86343034a8ba3ad1e  AndroAIAgent-v2.2.0-arm64-xiaomi14tpro.apk
+11b7816bed751d7bd05a8583327331aa85a424fd1166d61c24cc563edf43a55d  AndroAIAgent-v2.3.0-arm64-xiaomi14tpro.apk

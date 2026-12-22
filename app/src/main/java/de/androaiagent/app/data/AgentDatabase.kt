@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class AgentDatabase(context: Context) :
-    SQLiteOpenHelper(context, "androaiagent_agent_pro.db", null, 2) {
+    SQLiteOpenHelper(context, "androaiagent_agent_pro.db", null, 3) {
 
     @Volatile var ftsTableType: String = "none" // "fts5" | "fts4" | "none"
         private set
@@ -213,6 +213,25 @@ class AgentDatabase(context: Context) :
                 last_pp_tps REAL NOT NULL DEFAULT 0.0,
                 last_tg_tps REAL NOT NULL DEFAULT 0.0,
                 created_at_ms INTEGER NOT NULL
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS job_queue (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                priority TEXT NOT NULL DEFAULT 'normal',
+                requires_charging INTEGER NOT NULL DEFAULT 1,
+                max_steps INTEGER NOT NULL DEFAULT 25,
+                current_step INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'queued',
+                task_id TEXT NOT NULL DEFAULT '',
+                result_text TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                finished_at_ms INTEGER
             )
         """.trimIndent())
 

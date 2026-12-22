@@ -15,31 +15,50 @@ object SchemaProtocol {
     private val codeFenceRegex = Regex("```(?:json)?\\s*(.*?)\\s*```", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val trailingCommaRegex = Regex(",\\s*([}\\]])")
 
-    fun buildActionResponseFormat(tools: List<ToolSpec>): JSONObject {
-        val actions = JSONArray().apply {
-            put("final_answer")
-            tools.forEach { put(it.name) }
-        }
-        val properties = JSONObject()
-        properties.put("action", JSONObject().put("type", "string").put("enum", actions))
-        properties.put("message", JSONObject().put("type", "string"))
+    private val thinkBlockRegex = Regex("<think>.*?</think>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
+    fun stripThinkingBlocks(text: String): String =
+        thinkBlockRegex.replace(text, "").trim()
+
+    fun buildActionResponseFormat(tools: List<ToolSpec>): JSONObject {
+        val variants = JSONArray()
+
+        // Variant 1: final_answer (only requires action + message)
+        val finalProps = JSONObject()
+            .put("action", JSONObject().put("const", "final_answer"))
+            .put("message", JSONObject().put("type", "string"))
+        variants.put(
+            JSONObject()
+                .put("type", "object")
+                .put("properties", finalProps)
+                .put("required", JSONArray(listOf("action", "message")))
+                .put("additionalProperties", false)
+        )
+
+        // Variant 2..N: each tool gets its own strict object with exact required params!
+        // Prevents 3B SLMs from emitting e.g. {"action":"mcp_open","message":"..."} without "category".
         for (spec in tools) {
+            val props = JSONObject()
+                .put("action", JSONObject().put("const", spec.name))
+            val req = JSONArray().put("action")
             for (p in spec.params) {
-                if (properties.has(p.name)) continue
                 val entry = JSONObject().put("type", p.type)
                 if (p.enumValues.isNotEmpty()) {
                     entry.put("enum", JSONArray(p.enumValues))
                 }
-                properties.put(p.name, entry)
+                props.put(p.name, entry)
+                if (p.required) req.put(p.name)
             }
+            variants.put(
+                JSONObject()
+                    .put("type", "object")
+                    .put("properties", props)
+                    .put("required", req)
+                    .put("additionalProperties", false)
+            )
         }
 
-        val schema = JSONObject()
-            .put("type", "object")
-            .put("properties", properties)
-            .put("required", JSONArray(listOf("action", "message")))
-            .put("additionalProperties", false)
+        val schema = JSONObject().put("oneOf", variants)
 
         return JSONObject()
             .put("type", "json_schema")
@@ -142,8 +161,9 @@ object SchemaProtocol {
         toolParamMap: Map<String, Set<String>> = emptyMap()
     ): ParsedAction {
         val validSet = validToolNames.toSet()
+        val cleanedRaw = stripThinkingBlocks(rawText)
 
-        for (candidate in extractCandidates(rawText)) {
+        for (candidate in extractCandidates(cleanedRaw)) {
             var obj: JSONObject? = null
             val hasGlitches = candidate.any { it == '\u201c' || it == '\u201d' || it == '\u2018' || it == '\u2019' } ||
                 trailingCommaRegex.containsMatchIn(candidate)
@@ -203,7 +223,7 @@ object SchemaProtocol {
             return ParsedAction(action, filtered, message, wasRepaired)
         }
 
-        val fallback = rawText.replace(Regex("</?tool_call>", RegexOption.IGNORE_CASE), "").trim()
+        val fallback = cleanedRaw.replace(Regex("</?tool_call>", RegexOption.IGNORE_CASE), "").trim()
         return ParsedAction("final_answer", emptyMap(), fallback, repaired = true)
     }
 }

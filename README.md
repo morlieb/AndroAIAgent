@@ -4,12 +4,12 @@
 >
 > 🤖 **Transparenzhinweis:** Dieses Projekt (Architektur, Quellcode, Tests und Dokumentation) wurde mit einem **KI-Coding-Agenten erstellt**. Bitte prüfe den Code eigenständig vor dem produktiven Einsatz.
 
-**AndroAIAgent** (`v2.2.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
+**AndroAIAgent** (`v2.3.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
 
 ---
 
 ## 📦 Download (direkt im Repository)
-- **Signierte Release-APK (`v2.2.0`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.2.0-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.2.0-arm64-xiaomi14tpro.apk)
+- **Signierte Release-APK (`v2.3.0`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.3.0-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.3.0-arm64-xiaomi14tpro.apk)
 - **SHA-256:** siehe [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)
 - **Package-ID:** `de.androaiagent.app` *(eigenständig neben früheren Test-Builds installierbar)*
 
@@ -30,7 +30,9 @@ AndroAIAgent ist gezielt auf die Hardware-Architektur und das Thermikprofil des 
 
 ---
 
-## ✨ Funktionen (`v2.2.0`)
+## ✨ Funktionen (`v2.3.0`)
+- **Lade-Job-Warteschlange (`Jobs ⚡`):** Persistente SQLite-Queue + `WorkManager` mit **`setRequiresCharging(true)`** für nicht zeitkritische Langlauf-Jobs (**10–50 Agent-Turns**), Prioritäten, kooperative Pause beim Abziehen des Ladegeräts, sichere `waiting_approval`-Pause im Hintergrund & 1-Tipp-`⚡`-Button im Chat.
+- **Strenges `oneOf`-JSON-Schema & `<think>`-Filter:** Erzwingt Pflichtparameter pro Tool (z. B. `mcp_open.category`), verhindert Endlos-Loops und blendet optionale `<think>…</think>`-Blöcke sauber aus.
 - **All-in-One lokale Inferenz:** Eingebettetes `llama.cpp` (`arm64-v8a`), optional externe OpenAI-kompatible APIs oder Offline-Demo-Modus.
 - **Hugging Face GGUF Model Hub:** Live-Suche, 1-Tipp-Presets (u. a. **Nanbeige 4.3 3B** `Q4_K_M` / `Q6_K`, Qwen 3.5, Qwen 2.5, Gemma 3, Llama 3.2, Granite, Phi-4-mini), resumable Downloads mit **globalem Fortschrittsbanner** (`%`, `MB`, `MB/s`, `ETA`) über alle Tabs.
 - **Progressive-Disclosure-MCP (spart ~95 % Prompt-Tokens):**

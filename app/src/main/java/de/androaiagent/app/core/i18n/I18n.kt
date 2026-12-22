@@ -65,7 +65,7 @@ object I18n {
     private val de = mapOf(
         "status_routing" to "Wähle relevante Tools ({tools})…",
         "status_fast_path" to "Fast-Path erkannt → {tool}",
-        "status_thinking" to "[{step}/{max}] Denkt nach…",
+        "status_thinking" to "[{step}/{max}] Modell läuft…",
         "status_thinking_tps" to "[{step}/{max}] Fertig ({tps} tok/s)",
         "status_policy" to "Prüfe Policy für '{tool}'…",
         "status_waiting_approval" to "Warte auf Freigabe für '{tool}'…",
@@ -123,7 +123,7 @@ object I18n {
     private val en = mapOf(
         "status_routing" to "Selecting tools ({tools})…",
         "status_fast_path" to "Fast-path matched → {tool}",
-        "status_thinking" to "[{step}/{max}] Thinking…",
+        "status_thinking" to "[{step}/{max}] Running model…",
         "status_thinking_tps" to "[{step}/{max}] Done ({tps} tok/s)",
         "status_policy" to "Checking policy for '{tool}'…",
         "status_waiting_approval" to "Waiting for approval for '{tool}'…",
