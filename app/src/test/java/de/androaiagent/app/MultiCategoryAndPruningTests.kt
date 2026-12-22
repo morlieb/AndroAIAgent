@@ -1,0 +1,178 @@
+package de.androaiagent.app
+
+import de.androaiagent.app.core.agent.AgentEngine
+import de.androaiagent.app.core.agent.AgentPersistenceHooks
+import de.androaiagent.app.core.agent.McpCatalog
+import de.androaiagent.app.core.agent.SavedTaskState
+import de.androaiagent.app.core.agent.ToolParam
+import de.androaiagent.app.core.agent.ToolRegistry
+import de.androaiagent.app.core.agent.ToolResult
+import de.androaiagent.app.core.agent.ToolRouter
+import de.androaiagent.app.core.agent.ToolSpec
+import de.androaiagent.app.core.config.AgentSettings
+import de.androaiagent.app.core.device.DeviceTelemetry
+import de.androaiagent.app.core.network.CompletionResult
+import de.androaiagent.app.core.network.LlmClient
+import de.androaiagent.app.core.security.PermissionLevel
+import de.androaiagent.app.core.security.PolicyEngine
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class MultiCategoryAndPruningTests {
+
+    private fun sampleRegistry(): ToolRegistry {
+        val reg = ToolRegistry()
+        fun add(name: String, cat: String, kwDe: List<String>, kwEn: List<String>) {
+            reg.register(
+                ToolSpec(
+                    name = name,
+                    category = cat,
+                    permission = PermissionLevel.READ_ONLY,
+                    descriptionDe = "Tool $name",
+                    descriptionEn = "Tool $name",
+                    params = listOf(ToolParam("q", "string", required = false)),
+                    keywordsDe = kwDe,
+                    keywordsEn = kwEn,
+                    handler = { _, _ -> ToolResult(true, "ok:$name") }
+                )
+            )
+        }
+        add("list_notifications", "notifications", listOf("benachrichtigung", "mails"), listOf("notification", "messages"))
+        add("create_calendar_event", "calendar", listOf("termin", "kalender"), listOf("event", "calendar"))
+        add("search_documents", "documents", listOf("pdf", "dokument"), listOf("pdf", "document"))
+        add("create_note", "notes", listOf("notiz", "speichern"), listOf("note", "save"))
+        add("set_timer", "timer", listOf("timer", "minuten"), listOf("timer", "minutes"))
+        add("get_battery_info", "utils", listOf("akku", "briefing"), listOf("battery", "briefing"))
+        return reg
+    }
+
+    private fun noOpHooks(): AgentPersistenceHooks = object : AgentPersistenceHooks {
+        private var seq = 0
+        override fun getIdempotency(executionId: String): ToolResult? = null
+        override fun putIdempotency(executionId: String, toolName: String, result: ToolResult) {}
+        override fun logAudit(
+            sessionId: String, userPrompt: String, model: String, toolName: String,
+            argsJson: String, policyDecision: String, approved: Boolean, resultSummary: String, undoId: String?
+        ) {}
+        override fun createTask(goal: String, lang: String, maxSteps: Int): SavedTaskState =
+            SavedTaskState("t${++seq}", goal, lang, "running", 0, maxSteps, "{}", "", "", 0L)
+        override fun saveTask(taskId: String, status: String, step: Int, stateJson: String, lastReply: String, error: String) {}
+        override fun getTask(taskId: String): SavedTaskState? = null
+        override fun getLatestPausedTask(): SavedTaskState? = null
+    }
+
+    @Test
+    fun testSelectTopCategoriesCompoundPrompts() {
+        val router = ToolRouter(sampleRegistry(), maxTools = 6)
+
+        val cats1 = router.selectTopCategories("prüfe meine Mails und trage den Termin ein", maxCategories = 2)
+        assertEquals(2, cats1.size)
+        assertTrue("Expected notifications in $cats1", "notifications" in cats1)
+        assertTrue("Expected calendar in $cats1", "calendar" in cats1)
+
+        val cats2 = router.selectTopCategories("PDF durchsuchen und Notiz speichern", maxCategories = 2)
+        assertEquals(2, cats2.size)
+        assertTrue("Expected documents in $cats2", "documents" in cats2)
+        assertTrue("Expected notes in $cats2", "notes" in cats2)
+
+        val disabled = router.selectTopCategories("prüfe meine Mails und trage den Termin ein", disabled = setOf("notifications"), maxCategories = 2)
+        assertFalse("notifications" in disabled)
+        assertTrue("calendar" in disabled)
+    }
+
+    @Test
+    fun testGreetingOrCapabilityQuery() {
+        val router = ToolRouter(sampleRegistry(), maxTools = 6)
+        assertTrue(router.isGreetingOrCapabilityQuery("Hi AndroAiAgent, how can you assist me?"))
+        assertTrue(router.isGreetingOrCapabilityQuery("was kannst du?"))
+        assertTrue(router.isGreetingOrCapabilityQuery("Hallo"))
+        assertFalse(router.isGreetingOrCapabilityQuery("Stelle einen Timer auf 5 Minuten"))
+        assertFalse(router.isGreetingOrCapabilityQuery("Trage morgen um 10 Uhr einen Zahnarzttermin ein"))
+    }
+
+    @Test
+    fun testDefaultV24Settings() {
+        val cfg = AgentSettings()
+        assertTrue(cfg.mcpSubagentEnabled)
+        assertTrue(cfg.ephemeralMcpPruning)
+    }
+
+    @Test
+    fun testSubagentFallbackSkipsGreetingAndPrunesMcpOpen() = runBlocking {
+        val reg = sampleRegistry()
+        var subagentCalls = 0
+        val seenMessagesInTurn = mutableListOf<List<Pair<String, String>>>()
+
+        val replies = ArrayDeque(listOf(
+            // Ambiguous run: step 1 mcp_open, step 2 real tool, step 3 final answer
+            """{"action":"${McpCatalog.META_OPEN}","category":"notes"}""",
+            """{"action":"create_note","q":"hello"}""",
+            """{"action":"final_answer","message":"Erledigt."}""",
+            // Greeting run: direct final answer
+            """{"action":"final_answer","message":"Hallo! Ich helfe lokal."}"""
+        ))
+
+        val fakeClient = object : LlmClient {
+            override suspend fun listModels() = listOf("fake")
+            override suspend fun chatCompletion(
+                messages: List<Pair<String, String>>,
+                model: String?,
+                maxTokens: Int,
+                temperature: Double,
+                stop: List<String>,
+                responseFormat: JSONObject?,
+                enableThinking: Boolean,
+                stream: Boolean,
+                onToken: ((String) -> Unit)?,
+                onRetry: ((String, Int, Int) -> Unit)?
+            ): CompletionResult {
+                seenMessagesInTurn.add(messages)
+                return CompletionResult(
+                    content = replies.removeFirst(),
+                    finishReason = "stop",
+                    model = "fake",
+                    tokensPerSec = 20.0,
+                    elapsedMs = 50L
+                )
+            }
+        }
+
+        val engine = AgentEngine(
+            registry = reg,
+            policy = PolicyEngine(),
+            settingsProvider = {
+                AgentSettings(
+                    progressiveMcpEnabled = true,
+                    mcpSubagentEnabled = true,
+                    ephemeralMcpPruning = true,
+                    fastPathEnabled = false,
+                    thermalPacingEnabled = false
+                )
+            },
+            llmClientProvider = { fakeClient },
+            telemetryProvider = { DeviceTelemetry(batteryPercent = 80, isCharging = true, temperatureC = 30.0) },
+            hooks = noOpHooks(),
+            mcpDeciderProvider = { _, _, _, _ ->
+                subagentCalls++
+                listOf("utils")
+            }
+        )
+
+        // 1) Ambiguous non-greeting prompt -> triggers seq_id=1 subagent once, then prunes mcp_open before final_answer turn
+        val r1 = engine.runTurn("Starte die Auswertung", forceSlm = true)
+        assertEquals("Erledigt.", r1.reply)
+        assertEquals(1, subagentCalls)
+        assertTrue("Expected mcp_subagent trace", r1.trace.any { it.kind == "mcp_subagent" })
+        assertTrue("Expected mcp_prune trace", r1.trace.any { it.kind == "mcp_prune" })
+
+        val lastPromptMsgs = seenMessagesInTurn[2].joinToString("\n") { it.second }
+        assertFalse("Old successful mcp_open observation should be pruned from working context", lastPromptMsgs.contains("[OBSERVATION:${McpCatalog.META_OPEN}:ok=true]"))
+
+        // 2) Greeting prompt -> must NOT call seq_id=1 subagent
+        val r2 = engine.runTurn("Hi AndroAiAgent, how can you assist me?", forceSlm = true)
+        assertEquals("Hallo! Ich helfe lokal.", r2.reply)
+        assertEquals("Greeting must not invoke MCP subagent", 1, subagentCalls)
+    }
+}

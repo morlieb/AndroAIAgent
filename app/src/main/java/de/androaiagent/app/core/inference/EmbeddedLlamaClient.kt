@@ -22,7 +22,8 @@ data class LoadedModelInfo(
     val nCtx: Int,
     val backend: String,
     val kvCacheQ8: Boolean,
-    val flashAttn: Boolean
+    val flashAttn: Boolean,
+    val multiSeq: Boolean = false
 )
 
 data class BenchmarkResult(
@@ -100,10 +101,58 @@ class EmbeddedLlamaClient(
                 nCtx = obj.optInt("n_ctx", cfg.nCtx),
                 backend = obj.optString("backend", "CPU"),
                 kvCacheQ8 = cfg.kvCacheQ8,
-                flashAttn = cfg.flashAttention
+                flashAttn = cfg.flashAttention,
+                multiSeq = obj.optBoolean("multi_seq", false)
             )
             loadedModel = info
             info
+        }
+    }
+
+    suspend fun routeMcpCategories(
+        goal: String,
+        foldedIndex: String,
+        availableIds: List<String>,
+        lang: String
+    ): List<String>? = withContext(Dispatchers.Default) {
+        val active = loadedModel ?: return@withContext null
+        if (!active.multiSeq || !NativeLlamaBridge.isNativeAvailable || availableIds.isEmpty()) {
+            return@withContext null
+        }
+        val sysPrompt = if (lang == "en") {
+            "You are a fast MCP category router. Pick 0 to 2 needed category IDs for the task. Return empty array for greetings/general chat.\n$foldedIndex"
+        } else {
+            "Du bist ein schneller MCP-Kategorie-Router. Wähle 0 bis 2 nötige Kategorie-IDs für die Aufgabe. Gib ein leeres Array bei Begrüßungen/Smalltalk zurück.\n$foldedIndex"
+        }
+        val msgs = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", sysPrompt))
+            .put(JSONObject().put("role", "user").put("content", goal.take(260)))
+        val schema = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject().put(
+                    "categories",
+                    JSONObject()
+                        .put("type", "array")
+                        .put("items", JSONObject().put("type", "string").put("enum", JSONArray(availableIds)))
+                )
+            )
+            .put("required", JSONArray(listOf("categories")))
+            .put("additionalProperties", false)
+        mutex.withLock {
+            val raw = NativeLlamaBridge.nativeRouteMcp(msgs.toString(), schema.toString(), 48)
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@withContext null
+            if (!obj.optBoolean("ok", false)) return@withContext null
+            val content = obj.optString("content", "").trim()
+            val parsed = runCatching { JSONObject(content) }.getOrNull() ?: return@withContext null
+            val arr = parsed.optJSONArray("categories") ?: return@withContext emptyList()
+            val out = mutableListOf<String>()
+            for (i in 0 until minOf(arr.length(), 2)) {
+                val id = arr.optString(i).trim().lowercase()
+                if (id in availableIds && id !in out) out.add(id)
+            }
+            out
         }
     }
 

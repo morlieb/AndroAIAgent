@@ -52,6 +52,16 @@ object NativeLlamaBridge {
         callback: NativeTokenCallback
     ): String
 
+    /**
+     * Runs an isolated, context-free MCP category routing call on KV-cache seq_id=1
+     * without clearing or re-prefilling the main conversation on seq_id=0.
+     */
+    external fun nativeRouteMcp(
+        messagesJson: String,
+        jsonSchema: String,
+        maxTokens: Int
+    ): String
+
     external fun nativeBenchmark(pp: Int, tg: Int): String
 
     external fun nativeSystemInfo(): String

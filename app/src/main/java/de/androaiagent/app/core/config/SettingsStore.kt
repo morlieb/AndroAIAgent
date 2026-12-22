@@ -47,7 +47,10 @@ data class AgentSettings(
     val safFolderUri: String = "",
     val safFolderName: String = "",
     val notifMaskSensitive: Boolean = true,
-    val deviceControlAllowed: Boolean = true
+    val deviceControlAllowed: Boolean = true,
+    // v2.4 Isolated seq_id=1 MCP-Decider & Ephemeral Menu Pruning
+    val mcpSubagentEnabled: Boolean = true,
+    val ephemeralMcpPruning: Boolean = true
 )
 
 class SettingsStore(context: Context) {
@@ -99,7 +102,9 @@ class SettingsStore(context: Context) {
             safFolderUri = prefs.getString("safFolderUri", "") ?: "",
             safFolderName = prefs.getString("safFolderName", "") ?: "",
             notifMaskSensitive = prefs.getBoolean("notifMaskSensitive", true),
-            deviceControlAllowed = prefs.getBoolean("deviceControlAllowed", true)
+            deviceControlAllowed = prefs.getBoolean("deviceControlAllowed", true),
+            mcpSubagentEnabled = prefs.getBoolean("mcpSubagentEnabled", true),
+            ephemeralMcpPruning = prefs.getBoolean("ephemeralMcpPruning", true)
         )
     }
 
@@ -137,6 +142,8 @@ class SettingsStore(context: Context) {
             .putString("safFolderName", settings.safFolderName.trim())
             .putBoolean("notifMaskSensitive", settings.notifMaskSensitive)
             .putBoolean("deviceControlAllowed", settings.deviceControlAllowed)
+            .putBoolean("mcpSubagentEnabled", settings.mcpSubagentEnabled)
+            .putBoolean("ephemeralMcpPruning", settings.ephemeralMcpPruning)
             .apply()
     }
 

@@ -90,7 +90,8 @@ class AgentEngine(
     private val approvalHandler: suspend (ApprovalRequest) -> ApprovalDecision = { ApprovalDecision(false) },
     private val statusCallback: (TraceEvent) -> Unit = {},
     private val streamCallback: (String) -> Unit = {},
-    private val mcpStatsCallback: (McpStatsSnapshot) -> Unit = {}
+    private val mcpStatsCallback: (McpStatsSnapshot) -> Unit = {},
+    private val mcpDeciderProvider: (suspend (goal: String, foldedIndex: String, availableIds: List<String>, lang: String) -> List<String>?)? = null
 ) {
     val mcpCatalog = McpCatalog(registry)
     private val router = ToolRouter(registry, DeviceProfiles.XIAOMI_14T_PRO.maxActiveTools)
@@ -203,7 +204,8 @@ class AgentEngine(
         messages: List<Pair<String, String>>,
         effectiveCtx: Int,
         lang: String,
-        trace: MutableList<TraceEvent>
+        trace: MutableList<TraceEvent>,
+        step: Int = 0
     ): List<Pair<String, String>> {
         val limit = (effectiveCtx * 0.70).toInt()
         val est = estimateTokens(listOf("system" to systemPrefix) + messages)
@@ -211,16 +213,59 @@ class AgentEngine(
         val pct = ((est.toDouble() / effectiveCtx.coerceAtLeast(1)) * 100).toInt().coerceAtMost(99)
         emit(trace, "compact", I18n.t(lang, "status_compacting", "pct" to pct))
         val older = messages.dropLast(2)
-        val facts = stateSummary.optJSONArray("facts") ?: JSONArray()
+        val seenFacts = LinkedHashSet<String>()
+        val existingFacts = stateSummary.optJSONArray("facts") ?: JSONArray()
+        for (i in 0 until existingFacts.length()) {
+            val s = existingFacts.optString(i).trim()
+            if (s.isNotEmpty()) seenFacts.add(s)
+        }
         for ((_, c) in older) {
-            val snip = c.replace('\n', ' ').trim().take(130)
-            if (snip.isNotEmpty()) facts.put(snip)
+            val snip = c.replace('\n', ' ').trim().take(150)
+            if (snip.isNotEmpty() && !snip.startsWith("[OBSERVATION:${McpCatalog.META_OPEN}:ok=true]")) {
+                seenFacts.remove(snip) // Move newest occurrence to the end
+                seenFacts.add(snip)
+            }
         }
         val trimmedFacts = JSONArray()
-        val start = (facts.length() - 8).coerceAtLeast(0)
-        for (i in start until facts.length()) trimmedFacts.put(facts.get(i))
+        seenFacts.toList().takeLast(10).forEach { trimmedFacts.put(it) }
         stateSummary.put("facts", trimmedFacts)
+        if (step > 0) stateSummary.put("step", step)
+
+        val existingDone = stateSummary.optJSONArray("done") ?: JSONArray()
+        if (existingDone.length() > 12) {
+            val trimmedDone = JSONArray()
+            for (i in (existingDone.length() - 12) until existingDone.length()) {
+                trimmedDone.put(existingDone.get(i))
+            }
+            stateSummary.put("done", trimmedDone)
+        }
         return messages.takeLast(2)
+    }
+
+    /**
+     * Ephemeral menu pruning (Stufe 2): strips prior successful mcp_open / mcp_search
+     * assistant+user message pairs so navigating the MCP menu never pollutes long-horizon context.
+     */
+    private fun pruneEphemeralMcpPairs(working: MutableList<Pair<String, String>>): Int {
+        var removedPairs = 0
+        var i = 0
+        while (i + 1 < working.size) {
+            val a = working[i]
+            val u = working[i + 1]
+            val isOpenCall = a.first == "assistant" &&
+                (a.second.contains("\"${McpCatalog.META_OPEN}\"") || a.second.contains("\"${McpCatalog.META_SEARCH}\""))
+            val isOkObs = u.first == "user" &&
+                (u.second.startsWith("[OBSERVATION:${McpCatalog.META_OPEN}:ok=true]") ||
+                    u.second.startsWith("[OBSERVATION:${McpCatalog.META_SEARCH}:ok=true]"))
+            if (isOpenCall && isOkObs) {
+                working.removeAt(i + 1)
+                working.removeAt(i)
+                removedPairs++
+            } else {
+                i++
+            }
+        }
+        return removedPairs
     }
 
     private suspend fun executeWithPolicy(
@@ -384,6 +429,11 @@ class AgentEngine(
         val seenArr = stateObj.optJSONArray("seen") ?: JSONArray()
         for (i in 0 until seenArr.length()) seen.add(seenArr.optString(i))
         val tainted = stateObj.optBoolean("tainted", false)
+        stateObj.optJSONObject("summary")?.let { savedSummary ->
+            stateSummary = JSONObject(savedSummary.toString())
+        } ?: run {
+            stateSummary = JSONObject().put("goal", task.goal.take(180)).put("done", JSONArray()).put("facts", JSONArray())
+        }
         val effMax = (customMaxSteps ?: task.maxSteps).coerceIn(task.step + 1, 50)
 
         return runSlmLoop(
@@ -444,9 +494,32 @@ class AgentEngine(
 
         if (useProgressive) {
             mountState.reset(pinnedCats, disabledCats)
-            // Hybrid Fast-Path: auto-mount top matching category in Turn 1 (0 extra LLM roundtrip!)
-            router.selectBestCategory(userPrompt, disabledCats)?.let { bestCat ->
-                mountState.open(bestCat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
+            // Stufe 0: Multi-category deterministic fast-path (0 LLM tokens, max 2 categories)
+            val fastCats = router.selectTopCategories(userPrompt, disabledCats, maxCategories = 2)
+            if (fastCats.isNotEmpty()) {
+                fastCats.forEach { cat ->
+                    mountState.open(cat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
+                }
+            } else if (
+                !router.isGreetingOrCapabilityQuery(userPrompt) &&
+                settings.mcpSubagentEnabled &&
+                mcpDeciderProvider != null &&
+                availableCatIds.isNotEmpty()
+            ) {
+                // Stufe 1: Isolated KV-cache seq_id=1 MCP-Decider subagent (0 extra RAM, leaves seq_id=0 intact)
+                val foldedIdx = mcpCatalog.buildCategoryIndex(lang, disabledCats, emptySet())
+                val decider = mcpDeciderProvider
+                val routed = runCatching {
+                    decider?.invoke(userPrompt, foldedIdx, availableCatIds, lang)
+                }.getOrNull()
+                if (routed != null && routed.isNotEmpty()) {
+                    emit(trace, "mcp_subagent", "MCP-Subagent (seq_id=1): [${routed.joinToString(", ")}]")
+                    routed.take(2).forEach { cat ->
+                        mountState.open(cat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
+                    }
+                } else if (routed != null) {
+                    emit(trace, "mcp_subagent", "MCP-Subagent (seq_id=1): []")
+                }
             }
         }
 
@@ -517,7 +590,7 @@ class AgentEngine(
                 }
             }
 
-            working = compactIfNeeded(sysPrefix, working, effCtx, lang, trace).toMutableList()
+            working = compactIfNeeded(sysPrefix, working, effCtx, lang, trace, step = step).toMutableList()
             val promptMessages = buildList {
                 add("system" to sysPrefix)
                 addAll(working)
@@ -636,6 +709,16 @@ class AgentEngine(
                 responseFormat = if (useTagFallback) null else SchemaProtocol.buildActionResponseFormat(activeTools)
                 val metaOnly = activeTools.filter { it.category == "_meta" }
                 sysPrefix = buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
+                if (settings.ephemeralMcpPruning && res.ok) {
+                    val pruned = pruneEphemeralMcpPairs(working)
+                    if (pruned > 0) {
+                        emit(
+                            trace,
+                            "mcp_prune",
+                            if (lang == "en") "Pruned MCP menu ($pruned entries)" else "MCP-Menü bereinigt ($pruned Einträge)"
+                        )
+                    }
+                }
                 working.add("assistant" to JSONObject().put("action", McpCatalog.META_OPEN).put("category", targetCat).toString())
                 working.add("user" to "[OBSERVATION:${McpCatalog.META_OPEN}:ok=${res.ok}]\n${res.message}")
                 continue
@@ -644,6 +727,9 @@ class AgentEngine(
                 val q = parsed.args["query"]?.toString().orEmpty()
                 val hits = mcpCatalog.search(q, disabledCats, lang)
                 emit(trace, "mcp", "MCP search: $q")
+                if (settings.ephemeralMcpPruning) {
+                    pruneEphemeralMcpPairs(working)
+                }
                 working.add("assistant" to JSONObject().put("action", McpCatalog.META_SEARCH).put("query", q).toString())
                 working.add("user" to "[OBSERVATION:${McpCatalog.META_SEARCH}:ok=true]\n$hits")
                 continue
@@ -672,6 +758,16 @@ class AgentEngine(
 
             // Keep used category alive; auto-collapse unused categories after TTL turns
             if (useProgressive) {
+                if (settings.ephemeralMcpPruning) {
+                    val pruned = pruneEphemeralMcpPairs(working)
+                    if (pruned > 0) {
+                        emit(
+                            trace,
+                            "mcp_prune",
+                            if (lang == "en") "Pruned MCP menu ($pruned entries)" else "MCP-Menü bereinigt ($pruned Einträge)"
+                        )
+                    }
+                }
                 registry.get(parsed.action)?.category?.let { mountState.touch(it, pinnedCats) }
                 val beforeIds = mountState.mountedIds()
                 mountState.tickTurn(pinnedCats)
@@ -695,8 +791,12 @@ class AgentEngine(
             if (res.ok) {
                 val doneArr = stateSummary.optJSONArray("done") ?: JSONArray()
                 doneArr.put("${parsed.action}:${truncObs.take(60)}")
-                stateSummary.put("done", doneArr)
+                val trimmedDone = JSONArray()
+                val startDone = (doneArr.length() - 12).coerceAtLeast(0)
+                for (i in startDone until doneArr.length()) trimmedDone.put(doneArr.get(i))
+                stateSummary.put("done", trimmedDone)
             }
+            stateSummary.put("step", step)
             hooks.saveTask(taskId, "running", step, serializeState(working, seenCallsInit, tainted))
 
             if (!execOk && code == "USER_REJECTED") {

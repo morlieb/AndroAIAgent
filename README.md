@@ -4,14 +4,14 @@
 >
 > 🤖 **Transparenzhinweis:** Dieses Projekt (Architektur, Quellcode, Tests und Dokumentation) wurde mit einem **KI-Coding-Agenten erstellt**. Bitte prüfe den Code eigenständig vor dem produktiven Einsatz.
 
-**AndroAIAgent** (`v2.3.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
+**AndroAIAgent** (`v2.4.0`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
 
 ---
 
 ## 📦 Download (direkt im Repository)
-- **Signierte Release-APK (`v2.3.0`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.3.0-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.3.0-arm64-xiaomi14tpro.apk)
+- **Signierte Release-APK (`v2.4.0`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.4.0-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.4.0-arm64-xiaomi14tpro.apk)
 - **SHA-256:** siehe [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)
-- **Package-ID:** `de.androaiagent.app` *(eigenständig neben früheren Test-Builds installierbar)*
+- **Package-ID:** `de.androaiagent.app` *(direkt als In-Place-Update über `v2.3.0` installierbar)*
 
 ---
 
@@ -30,7 +30,12 @@ AndroAIAgent ist gezielt auf die Hardware-Architektur und das Thermikprofil des 
 
 ---
 
-## ✨ Funktionen (`v2.3.0`)
+## ✨ Funktionen (`v2.4.0`)
+- **3-Stufen MCP-Routing & isolierter `seq_id=1` Subagent (NEU in `v2.4.0`):**
+  - **Stufe 0 (Multi-Kategorie-Router):** Erkennt kombinierte Anfragen (z. B. *„Mails prüfen und Termin eintragen“* → `[notifications, calendar]`) mit **0 LLM-Tokens** und überspringt Begrüßungen/Smalltalk.
+  - **Stufe 1 (`seq_id=1` KV-Cache-Subagent):** Mehrdeutige Aufgaben werden kontextfrei in einem eigenen `llama.cpp`-KV-Slot (`n_seq_max = 2`, `kv_unified = true`, `+512` Reserve-Tokens, **0 MB Extra-RAM**) geroutet — der Haupt-KV-Cache auf `seq_id=0` bleibt zu 100 % erhalten.
+  - **Stufe 2 (Ephemeres Menü-Pruning):** Alte erfolgreiche `mcp_open`/`mcp_search`-Turns werden automatisch aus dem Arbeitskontext entfernt.
+  - **Long-Horizon-Checkpointing:** Deduplizierte `facts` (bis zu 10 Einträge), gedeckelte `done`-Liste (12 Einträge), expliziter `step`-Zähler und vollständige Checkpoint-Wiederherstellung beim Fortsetzen pausierter Lade-Jobs (`resumeTask`).
 - **Lade-Job-Warteschlange (`Jobs ⚡`):** Persistente SQLite-Queue + `WorkManager` mit **`setRequiresCharging(true)`** für nicht zeitkritische Langlauf-Jobs (**10–50 Agent-Turns**), Prioritäten, kooperative Pause beim Abziehen des Ladegeräts, sichere `waiting_approval`-Pause im Hintergrund & 1-Tipp-`⚡`-Button im Chat.
 - **Strenges `oneOf`-JSON-Schema & `<think>`-Filter:** Erzwingt Pflichtparameter pro Tool (z. B. `mcp_open.category`), verhindert Endlos-Loops und blendet optionale `<think>…</think>`-Blöcke sauber aus.
 - **All-in-One lokale Inferenz:** Eingebettetes `llama.cpp` (`arm64-v8a`), optional externe OpenAI-kompatible APIs oder Offline-Demo-Modus.
@@ -47,17 +52,17 @@ AndroAIAgent ist gezielt auf die Hardware-Architektur und das Thermikprofil des 
   - Sanfte Gerätesteuerung (DND, Lautstärke, Taschenlampe, Mediensteuerung, gewhitelistete Android-/HyperOS-Settings).
 - **Produktivität & Langlauf-Aufgaben:** Timer (exakte Alarme), Notizen, Todos + Dokumenten-/Kalender-Abgleich (*Reconciler*), Tagesplaner, Kalender (+ Android-Sync & `.ics`), Cron-Jobs (WorkManager), Habits, Gedächtnis, PDF/TXT/MD/CSV/JSON-Import, Undo & verschlüsselte Backups (PBKDF2 + AES-256-GCM).
 
-## 🏗️ Architektur: Progressive-Disclosure-MCP
+## 🏗️ Architektur: 3-Stufen MCP-Routing & Progressive Disclosure
 
 ```mermaid
 flowchart TD
-    U["Nutzeranfrage"] --> R["Deterministischer Router (0 LLM-Tokens)"]
-    R -->|"Eindeutig"| M1["Top-Kategorie sofort gemountet"]
-    R -->|"Mehrstufig / Extern"| L0["Eingeklapptes MCP-Verzeichnis + mcp_open"]
-    L0 -->|"Taint-Guard prüft UNTRUSTED_DATA"| L1["Flacher Session-Mount ins json_schema"]
+    U["Nutzeranfrage"] --> R["Stufe 0: Multi-Kategorie-Router (0 LLM-Tokens)"]
+    R -->|"1–2 Treffer"| M1["Top-Kategorien sofort gemountet"]
+    R -->|"Mehrdeutig (kein Smalltalk)"| S1["Stufe 1: Isolierter MCP-Subagent (seq_id=1 KV)"]
+    S1 -->|"0–2 IDs · seq_id=0 unberührt"| M1
     M1 --> E["Tool-Ausführung (Policy + Approval Sheet)"]
-    L1 --> E
-    E --> TTL["Auto-Collapse (TTL = 2 Turns)"]
+    E --> P["Stufe 2: Ephemeres mcp_open/mcp_search Pruning"]
+    P --> TTL["Auto-Collapse (TTL = 2 Turns) + Checkpoint"]
 ```
 
 Details & die Android-15/16-/HyperOS-Analyse findest du unter [docs/Android_Agent_Befugnisse_und_MCP_Konzept.md](docs/Android_Agent_Befugnisse_und_MCP_Konzept.md).
@@ -92,4 +97,4 @@ gradle testReleaseUnitTest assembleRelease
 ---
 
 ## English Summary
-**AndroAIAgent** (`de.androaiagent.app`, `v2.2.0`) is an independent, offline-first Android AI agent **hardware-tuned for the Xiaomi 14T Pro** (MediaTek Dimensity 9300+ `1×X4 + 3×X4 + 4×A720`, 12 GB LPDDR5X, ARMv9.2 KleidiAI + OpenMP, 4 decode / 6 prefill threads, `Q8_0` KV-cache, thermal/battery governor, true-black AMOLED UI). It embeds `llama.cpp`, includes a Hugging Face GGUF hub (with Nanbeige 4.3 3B presets), and implements **Progressive-Disclosure MCP** (52 tools across 13 collapsible categories, saving ~95% prompt tokens via flat session-mounted `json_schema` + taint guard). Signed APK is included under [`releases/`](releases/). **This project was created with an AI coding agent.** Provided **"AS IS"** — read [DISCLAIMER.md](DISCLAIMER.md) before use.
+**AndroAIAgent** (`de.androaiagent.app`, `v2.4.0`) is an independent, offline-first Android AI agent **hardware-tuned for the Xiaomi 14T Pro** (MediaTek Dimensity 9300+ `1×X4 + 3×X4 + 4×A720`, 12 GB LPDDR5X, ARMv9.2 KleidiAI + OpenMP, 4 decode / 6 prefill threads, `Q8_0` KV-cache, thermal/battery governor, true-black AMOLED UI). It embeds `llama.cpp`, includes a Hugging Face GGUF hub (with Nanbeige 4.3 3B presets), a charging-only persistent Job Queue (10–50 turns), and **3-tier Progressive-Disclosure MCP** (multi-category deterministic router, isolated `seq_id=1` KV-cache MCP subagent with 0 extra RAM, ephemeral menu pruning, and rolling checkpoint compaction across 52 tools / 13 categories). Signed APK is included under [`releases/`](releases/). **This project was created with an AI coding agent.** Provided **"AS IS"** — read [DISCLAIMER.md](DISCLAIMER.md) before use.

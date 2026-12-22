@@ -99,9 +99,59 @@ fun McpToolsSection(
                     StatusBadge("${stats.totalCategories} Kategorien", AmoledColors.Cyan)
                     StatusBadge("${stats.totalTools} Tools", AmoledColors.Indigo)
                     StatusBadge("Pin: ${pinned.size}/3", AmoledColors.Amber)
+                    val kvLabel = if (state.loadedModel?.multiSeq == true) "seq_id=1 KV" else "Single-Seq"
+                    val kvColor = if (state.loadedModel?.multiSeq == true) AmoledColors.Emerald else AmoledColors.TextMuted
+                    StatusBadge(kvLabel, kvColor)
                     if (stats.taintBlockedCount > 0) {
                         StatusBadge("Taint-Block: ${stats.taintBlockedCount}", AmoledColors.Crimson)
                     }
+                }
+                HorizontalDivider(color = AmoledColors.Border.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Isolated MCP Subagent (seq_id=1)" else "Isolierter MCP-Subagent (seq_id=1)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            if (isEn) "Routes ambiguous goals in separate KV slot (0 MB extra RAM)"
+                            else "Wählt Kategorien im eigenen KV-Slot (0 MB Extra-RAM)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmoledColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.mcpSubagentEnabled,
+                        onCheckedChange = { on -> vm.updateSettings { it.copy(mcpSubagentEnabled = on) } }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            if (isEn) "Ephemeral Menu Pruning" else "Ephemeres Menü-Pruning",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            if (isEn) "Removes old mcp_open/mcp_search turns for long-horizon jobs"
+                            else "Entfernt alte mcp_open/mcp_search-Turns bei langen Aufgaben",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmoledColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.ephemeralMcpPruning,
+                        onCheckedChange = { on -> vm.updateSettings { it.copy(ephemeralMcpPruning = on) } }
+                    )
                 }
             }
         }

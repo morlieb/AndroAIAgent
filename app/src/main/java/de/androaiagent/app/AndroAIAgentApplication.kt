@@ -97,7 +97,13 @@ class AppContainer(val app: Application) {
             approvalHandler = { req -> approvalBridge(req) },
             statusCallback = { ev -> statusBridge(ev) },
             streamCallback = { txt -> streamBridge(txt) },
-            mcpStatsCallback = { st -> mcpStatsBridge(st) }
+            mcpStatsCallback = { st -> mcpStatsBridge(st) },
+            mcpDeciderProvider = { goal, foldedIndex, availableIds, lang ->
+                val s = settingsStore.load()
+                if (s.engineMode == EngineMode.EMBEDDED_NATIVE && s.mcpSubagentEnabled) {
+                    embeddedLlama.routeMcpCategories(goal, foldedIndex, availableIds, lang)
+                } else null
+            }
         )
     }
 

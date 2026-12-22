@@ -31,6 +31,7 @@ namespace {
 constexpr int32_t DEFAULT_BATCH_SIZE  = 512;
 constexpr int32_t DEFAULT_UBATCH_SIZE = 256;
 constexpr int32_t CONTEXT_HEADROOM    = 8;
+constexpr int32_t ROUTER_CTX_RESERVE  = 512;
 
 std::mutex                  g_engine_mutex;
 std::atomic<bool>           g_cancel{false};
@@ -42,6 +43,8 @@ common_chat_templates_ptr   g_chat_templates;
 std::vector<llama_token>    g_cached_tokens;
 
 int32_t                     g_n_ctx             = 4096;
+int32_t                     g_n_ctx_main        = 4096;
+bool                        g_multi_seq         = false;
 int32_t                     g_n_threads_decode  = 4;
 int32_t                     g_n_threads_prefill = 6;
 bool                        g_flash_attn        = true;
@@ -137,17 +140,18 @@ static llama_context * create_context_for_model(
         int32_t n_threads_decode,
         int32_t n_threads_prefill,
         bool flash_attn,
-        bool kv_cache_q8) {
+        bool kv_cache_q8,
+        bool & out_multi_seq,
+        int32_t & out_main_ctx) {
     llama_context_params cp = llama_context_default_params();
     const int32_t trained = llama_model_n_ctx_train(model);
     int32_t effective_ctx = std::clamp(n_ctx, 1024, 8192);
     if (trained > 0 && effective_ctx > trained) {
         effective_ctx = trained;
     }
-    cp.n_ctx           = static_cast<uint32_t>(effective_ctx);
+    out_main_ctx = effective_ctx;
     cp.n_batch         = DEFAULT_BATCH_SIZE;
     cp.n_ubatch        = DEFAULT_UBATCH_SIZE;
-    cp.n_seq_max       = 1;
     cp.n_threads       = std::clamp(n_threads_decode, 1, 8);
     cp.n_threads_batch = std::clamp(n_threads_prefill, 1, 8);
     cp.flash_attn_type = flash_attn ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
@@ -158,7 +162,23 @@ static llama_context * create_context_for_model(
     cp.abort_callback      = abort_callback;
     cp.abort_callback_data = nullptr;
 
+    // Try unified 2-sequence KV cache (seq_id=0 main chat, seq_id=1 isolated MCP-Decider)
+    int32_t total_ctx = effective_ctx + ROUTER_CTX_RESERVE;
+    if (trained > 0 && total_ctx > trained) total_ctx = trained;
+    cp.n_ctx      = static_cast<uint32_t>(total_ctx);
+    cp.n_seq_max  = 2;
+    cp.kv_unified = true;
+    out_multi_seq = true;
+
     llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) {
+        LOGW("2-seq unified KV init failed; falling back to single-seq context.");
+        cp.n_ctx      = static_cast<uint32_t>(effective_ctx);
+        cp.n_seq_max  = 1;
+        cp.kv_unified = false;
+        out_multi_seq = false;
+        ctx = llama_init_from_model(model, cp);
+    }
     if (!ctx && kv_cache_q8) {
         LOGW("Context init with Q8_0 KV cache failed; retrying with F16 KV cache.");
         cp.type_k = GGML_TYPE_F16;
@@ -227,7 +247,8 @@ static int decode_tokens_chunked(
         const std::vector<llama_token> & tokens,
         size_t start_index,
         llama_pos start_pos,
-        bool compute_last_logit) {
+        bool compute_last_logit,
+        llama_seq_id seq_id = 0) {
     common_batch batch(ctx);
     const size_t total = tokens.size();
     for (size_t i = start_index; i < total; i += DEFAULT_BATCH_SIZE) {
@@ -238,7 +259,7 @@ static int decode_tokens_chunked(
         batch.clear();
         for (size_t j = 0; j < chunk; ++j) {
             const bool want_logit = compute_last_logit && (i + j + 1 == total);
-            batch.add(tokens[i + j], start_pos + static_cast<llama_pos>(i - start_index + j), 0, want_logit);
+            batch.add(tokens[i + j], start_pos + static_cast<llama_pos>(i - start_index + j), seq_id, want_logit);
         }
         const int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
         if (rc != 0) {
@@ -315,8 +336,11 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeLoadModel(
         return env->NewStringUTF(build_error_json("llama_model_load_from_file failed (corrupt or unsupported GGUF)").c_str());
     }
 
+    bool multi_seq = false;
+    int32_t main_ctx = 0;
     llama_context * ctx = create_context_for_model(
-            model, nCtx, nThreadsDecode, nThreadsPrefill, flashAttn == JNI_TRUE, kvCacheQ8 == JNI_TRUE);
+            model, nCtx, nThreadsDecode, nThreadsPrefill, flashAttn == JNI_TRUE, kvCacheQ8 == JNI_TRUE,
+            multi_seq, main_ctx);
     if (!ctx) {
         llama_model_free(model);
         return env->NewStringUTF(build_error_json("Failed to initialize llama_context (out of memory?)").c_str());
@@ -327,6 +351,8 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeLoadModel(
     g_chat_templates    = common_chat_templates_init(g_model, "");
     g_cached_tokens.clear();
     g_n_ctx             = static_cast<int32_t>(llama_n_ctx(g_context));
+    g_n_ctx_main        = std::min(main_ctx, g_n_ctx);
+    g_multi_seq         = multi_seq;
     g_n_threads_decode  = std::clamp(static_cast<int32_t>(nThreadsDecode), 1, 8);
     g_n_threads_prefill = std::clamp(static_cast<int32_t>(nThreadsPrefill), 1, 8);
     g_flash_attn        = (flashAttn == JNI_TRUE);
@@ -342,7 +368,8 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeLoadModel(
         {"desc", std::string(desc_buf)},
         {"params_b", params_b},
         {"size_gb", size_gb},
-        {"n_ctx", g_n_ctx},
+        {"n_ctx", g_n_ctx_main},
+        {"multi_seq", g_multi_seq},
         {"backend", active_backend_name()},
     });
     return env->NewStringUTF(out.dump_safe().c_str());
@@ -444,7 +471,8 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
         return env->NewStringUTF(build_error_json("Prompt tokenized to 0 tokens").c_str());
     }
 
-    const int32_t max_prompt_budget = std::max(256, g_n_ctx - std::min<int32_t>(maxTokens, g_n_ctx / 2) - CONTEXT_HEADROOM);
+    const int32_t main_limit = g_multi_seq ? g_n_ctx_main : g_n_ctx;
+    const int32_t max_prompt_budget = std::max(256, main_limit - std::min<int32_t>(maxTokens, main_limit / 2) - CONTEXT_HEADROOM);
     if (static_cast<int32_t>(prompt_tokens.size()) > max_prompt_budget) {
         // Keep system prompt prefix + most recent tail
         const size_t keep_head = std::min<size_t>(256, max_prompt_budget / 3);
@@ -456,7 +484,7 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
         prompt_tokens.swap(trimmed);
     }
 
-    // KV-cache prefix reuse (works automatically on Transformers; falls back cleanly on hybrid/SSM)
+    // KV-cache prefix reuse on seq_id=0 (leaves seq_id=1 untouched)
     size_t common_prefix = 0;
     const size_t max_cmp = std::min(g_cached_tokens.size(), prompt_tokens.size());
     while (common_prefix < max_cmp && g_cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
@@ -467,7 +495,7 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
     }
 
     if (common_prefix == 0) {
-        llama_memory_clear(llama_get_memory(g_context), false);
+        llama_memory_seq_rm(llama_get_memory(g_context), 0, 0, -1);
         g_cached_tokens.clear();
     } else if (common_prefix < g_cached_tokens.size()) {
         const bool removed = llama_memory_seq_rm(
@@ -485,7 +513,7 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
     const int64_t t_prefill_start = ggml_time_us();
     const size_t prefill_count = prompt_tokens.size() - common_prefix;
     const int prefill_rc = decode_tokens_chunked(
-            g_context, prompt_tokens, common_prefix, static_cast<llama_pos>(common_prefix), true);
+            g_context, prompt_tokens, common_prefix, static_cast<llama_pos>(common_prefix), true, 0);
     const int64_t t_prefill_end = ggml_time_us();
 
     if (prefill_rc == -2) {
@@ -557,7 +585,7 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
             finish_reason = "cancelled";
             break;
         }
-        if (cur_pos >= g_n_ctx - CONTEXT_HEADROOM) {
+        if (cur_pos >= main_limit - CONTEXT_HEADROOM) {
             finish_reason = "length";
             break;
         }
@@ -604,8 +632,8 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
             break;
         }
 
-        // Advance KV cache for the newly sampled token
-        if (step + 1 < maxTokens && cur_pos < g_n_ctx - CONTEXT_HEADROOM) {
+        // Advance KV cache for the newly sampled token on seq_id=0
+        if (step + 1 < maxTokens && cur_pos < main_limit - CONTEXT_HEADROOM) {
             step_batch.clear();
             step_batch.add(next_tok, cur_pos, 0, true);
             const int rc = llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, step_batch.get());
@@ -633,6 +661,116 @@ Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeGenerate(
         {"prefill_tps", prefill_tps},
         {"decode_tps", decode_tps},
         {"prefix_reused", static_cast<int64_t>(common_prefix)},
+    });
+    return env->NewStringUTF(out.dump_safe().c_str());
+}
+
+/**
+ * Isolated context-free MCP-Decider running on KV-cache seq_id=1.
+ * Clears ONLY seq_id=1 before and after execution so seq_id=0's main conversation KV cache
+ * remains 100% intact (zero re-prefill penalty!).
+ */
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_de_androaiagent_app_core_inference_NativeLlamaBridge_nativeRouteMcp(
+        JNIEnv * env,
+        jobject /*thiz*/,
+        jstring jMessagesJson,
+        jstring jJsonSchema,
+        jint maxTokens) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    if (!g_model || !g_context || !g_multi_seq) {
+        return env->NewStringUTF(build_error_json("multi_seq_unavailable").c_str());
+    }
+
+    const std::string messages_str = jstring_to_std(env, jMessagesJson);
+    const std::string schema_str   = jstring_to_std(env, jJsonSchema);
+    std::vector<common_chat_msg> msgs;
+    try {
+        common_json parsed = common_json::parse(messages_str);
+        for (size_t i = 0; i < parsed.size(); ++i) {
+            const auto & item = parsed.at(i);
+            common_chat_msg m;
+            m.role    = item.value("role", "user");
+            m.content = item.value("content", "");
+            msgs.push_back(std::move(m));
+        }
+    } catch (const std::exception & e) {
+        return env->NewStringUTF(build_error_json(std::string("Invalid router JSON: ") + e.what()).c_str());
+    }
+
+    const std::string prompt_str = format_chat_prompt(msgs, false);
+    const llama_vocab * vocab = llama_model_get_vocab(g_model);
+    bool add_bos = llama_vocab_get_add_bos(vocab);
+    if (add_bos) {
+        const llama_token bos_id = llama_vocab_bos(vocab);
+        if (bos_id != LLAMA_TOKEN_NULL) {
+            const std::string bos_piece = common_token_to_piece(g_context, bos_id, true);
+            if (!bos_piece.empty() && prompt_str.rfind(bos_piece, 0) == 0) add_bos = false;
+        }
+    }
+    std::vector<llama_token> prompt_tokens = common_tokenize(g_context, prompt_str, add_bos, true);
+    if (prompt_tokens.empty() || static_cast<int32_t>(prompt_tokens.size()) > ROUTER_CTX_RESERVE - 72) {
+        return env->NewStringUTF(build_error_json("router_prompt_overflow").c_str());
+    }
+
+    llama_memory_t mem = llama_get_memory(g_context);
+    if (!llama_memory_seq_rm(mem, 1, 0, -1)) {
+        return env->NewStringUTF(build_error_json("seq_rm_unsupported").c_str());
+    }
+
+    const int64_t t_start = ggml_time_us();
+    const int rc_pre = decode_tokens_chunked(g_context, prompt_tokens, 0, 0, true, 1);
+    if (rc_pre != 0) {
+        llama_memory_seq_rm(mem, 1, 0, -1);
+        return env->NewStringUTF(build_error_json("router_prefill_failed").c_str());
+    }
+
+    common_params_sampling sparams;
+    sparams.temp = 0.0f;
+    sparams.top_k = 10;
+    if (!schema_str.empty()) {
+        try {
+            common_json schema_json = common_json::parse(schema_str);
+            std::string gbnf = json_schema_to_grammar(schema_json, true);
+            if (!gbnf.empty()) sparams.grammar = common_grammar(COMMON_GRAMMAR_TYPE_USER, std::move(gbnf));
+        } catch (...) {
+        }
+    }
+    common_sampler_ptr sampler(common_sampler_init(g_model, sparams));
+    if (!sampler) {
+        llama_memory_seq_rm(mem, 1, 0, -1);
+        return env->NewStringUTF(build_error_json("router_sampler_failed").c_str());
+    }
+
+    std::string generated;
+    std::string pending;
+    const int32_t limit = std::clamp<int32_t>(maxTokens, 8, 64);
+    llama_pos cur_pos = static_cast<llama_pos>(prompt_tokens.size());
+    common_batch step_batch(g_context);
+    for (int32_t s = 0; s < limit; ++s) {
+        const llama_token tok = common_sampler_sample(sampler.get(), g_context, -1);
+        common_sampler_accept(sampler.get(), tok, true);
+        if (llama_vocab_is_eog(vocab, tok)) break;
+        pending += common_token_to_piece(g_context, tok, false);
+        if (is_valid_utf8(pending)) {
+            generated += pending;
+            pending.clear();
+        }
+        if (s + 1 < limit) {
+            step_batch.clear();
+            step_batch.add(tok, cur_pos++, 1, true);
+            if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, step_batch.get()) != 0) break;
+        }
+    }
+
+    // Always clean seq_id=1 so seq_id=0 keeps full KV cache headroom
+    llama_memory_seq_rm(mem, 1, 0, -1);
+    const double ms = std::max(1.0, static_cast<double>(ggml_time_us() - t_start) / 1000.0);
+    common_json out = common_json::object({
+        {"ok", true},
+        {"content", generated},
+        {"elapsed_ms", ms},
     });
     return env->NewStringUTF(out.dump_safe().c_str());
 }
