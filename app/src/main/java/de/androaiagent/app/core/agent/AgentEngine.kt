@@ -148,13 +148,13 @@ class AgentEngine(
         val staticHead = if (lang == "de") {
             "Du bist ein lokaler, sicherer KI-Assistent (AndroAIAgent). Antworte auf Deutsch.\n" +
                 "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur mit nicht geöffneter category) oder 'final_answer'.\n" +
-                "Behaupte NIEMALS, eine Aktion ausgeführt oder eingereiht zu haben, ohne echtes '[OBSERVATION:...:ok=true]' in diesem Auftrag.\n" +
+                "Behaupte NIEMALS, eine Aktion ausgeführt oder aktiviert zu haben, solange das Tool nicht wirklich gelaufen ist und Erfolg gemeldet hat. Nenne niemals interne Tags oder Klammer-Marker.\n" +
                 "Bei Begrüßungen oder allgemeinen Fragen ('was kannst du?') antworte direkt per 'final_answer' anhand der Kategorien unten.\n" +
                 "$mcpIndex$memBlock"
         } else {
             "You are a concise, secure local AI assistant (AndroAIAgent). Reply in English.\n" +
                 "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (only for a non-open category), or 'final_answer'.\n" +
-                "NEVER claim you executed or queued an action without a real '[OBSERVATION:...:ok=true]' in this task.\n" +
+                "NEVER claim you executed or activated anything unless the tool actually ran and reported success. Never mention internal tags or bracket markers.\n" +
                 "For greetings or capability questions ('how can you assist?'), reply directly with 'final_answer' using the categories below.\n" +
                 "$mcpIndex$memBlock"
         }
@@ -530,6 +530,9 @@ class AgentEngine(
 
         val classicTools = if (useProgressive) emptyList() else router.select(userPrompt)
         val includeSearchMeta = useProgressive && (availableCatIds.size > 10 || availableCatIds.any { it.startsWith("mcp:") })
+        val blockedMcpCats = mutableSetOf<String>()
+        var mcpOpenBlockedCount = 0
+        var mcpOpenSuspended = false
 
         fun buildTurnTools(): Triple<List<ToolSpec>, List<ToolSpec>, String> {
             return if (useProgressive) {
@@ -540,10 +543,10 @@ class AgentEngine(
                     settings.maxActiveTools.coerceIn(4, 10)
                 }
                 val mountedTools = mcpCatalog.activeTools(mountedIds, disabledCats, effMaxTools)
-                val unmountedIds = availableCatIds.filter { it !in mountedIds }
-                val metaTools = buildList {
+                val unmountedIds = availableCatIds.filter { it !in mountedIds && it !in blockedMcpCats }
+                val metaTools = if (mcpOpenSuspended) emptyList() else buildList {
                     if (unmountedIds.isNotEmpty()) add(mcpCatalog.openMetaTool(unmountedIds, lang))
-                    if (includeSearchMeta) add(mcpCatalog.searchMetaTool())
+                    if (includeSearchMeta && unmountedIds.isNotEmpty()) add(mcpCatalog.searchMetaTool())
                 }
                 val index = mcpCatalog.buildCategoryIndex(lang, disabledCats, mountedIds.toSet())
                 mcpStatsCallback(
@@ -571,6 +574,16 @@ class AgentEngine(
             buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
         } else {
             buildStaticSystemPrefix(activeTools, lang, useTagFallback)
+        }
+
+        fun refreshTools() {
+            val built = buildTurnTools()
+            activeTools = built.first; mountedTools = built.second; mcpIndex = built.third
+            activeNames = activeTools.map { it.name }
+            paramMap = activeTools.associate { it.name to it.paramNames() }
+            responseFormat = if (useTagFallback) null else SchemaProtocol.buildActionResponseFormat(activeTools)
+            val metaOnly = activeTools.filter { it.category == "_meta" }
+            sysPrefix = buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
         }
 
         var emptyMcpOpenCount = 0
@@ -695,13 +708,20 @@ class AgentEngine(
                 val mcpSig = canonicalSignature(McpCatalog.META_OPEN, mapOf("category" to targetCat))
                 if (targetCat.isEmpty()) emptyMcpOpenCount++
                 if (!seenCallsInit.add(mcpSig) || emptyMcpOpenCount >= 2 || targetCat in mountState.mountedIds()) {
-                    val unmounted = availableCatIds.filter { it !in mountState.mountedIds() }
-                    val openNames = mountedTools.joinToString(", ") { it.name }.ifBlank { "-" }
-                    val hint = if (lang == "en") {
-                        "Stop repeating '${McpCatalog.META_OPEN}' with '$targetCat' (already checked/open). Open tools now: [$openNames]. Other categories: [${unmounted.joinToString(", ")}]. Use an open tool or reply honestly with 'final_answer'."
-                    } else {
-                        "Wiederhole '${McpCatalog.META_OPEN}' nicht mit '$targetCat' (bereits geprüft/offen). Aktuell offen: [$openNames]. Weitere Kategorien: [${unmounted.joinToString(", ")}]. Nutze ein offenes Tool oder antworte ehrlich per 'final_answer'."
+                    if (targetCat.isNotEmpty()) blockedMcpCats.add(targetCat.lowercase())
+                    mcpOpenBlockedCount++
+                    if (mcpOpenBlockedCount >= 2) {
+                        mcpOpenSuspended = true
                     }
+                    val openNames = mountedTools.joinToString(", ") { it.name }.ifBlank { "-" }
+                    val hint = if (mcpOpenSuspended) {
+                        if (lang == "en") "Menu switching paused after repeated loops. Call an open tool [$openNames] or reply honestly with 'final_answer'."
+                        else "Kategorie-Wechsel nach Wiederholung pausiert. Nutze ein offenes Tool [$openNames] oder antworte ehrlich per 'final_answer'."
+                    } else {
+                        if (lang == "en") "Already checked '$targetCat'. Open tools: [$openNames]. Call one or reply honestly with 'final_answer'."
+                        else "'$targetCat' wurde bereits geprüft. Offene Tools: [$openNames]. Nutze eines davon oder antworte ehrlich per 'final_answer'."
+                    }
+                    refreshTools()
                     emit(trace, "loop_breaker", hint)
                     working.add("assistant" to JSONObject().put("action", McpCatalog.META_OPEN).put("category", targetCat).toString())
                     working.add("user" to "[OBSERVATION:${McpCatalog.META_OPEN}:ok=false]\n$hint")
@@ -715,13 +735,7 @@ class AgentEngine(
                     if (res.blockedByTaint) "MCP_TAINT_BLOCKED" else if (res.ok) "MCP_MOUNTED" else "MCP_DENIED",
                     res.ok, res.message, null
                 )
-                val built = buildTurnTools()
-                activeTools = built.first; mountedTools = built.second; mcpIndex = built.third
-                activeNames = activeTools.map { it.name }
-                paramMap = activeTools.associate { it.name to it.paramNames() }
-                responseFormat = if (useTagFallback) null else SchemaProtocol.buildActionResponseFormat(activeTools)
-                val metaOnly = activeTools.filter { it.category == "_meta" }
-                sysPrefix = buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
+                refreshTools()
                 if (settings.ephemeralMcpPruning && res.ok) {
                     val pruned = pruneEphemeralMcpPairs(working)
                     if (pruned > 0) {
@@ -781,18 +795,17 @@ class AgentEngine(
                         )
                     }
                 }
+                val wasSuspended = mcpOpenSuspended
+                if (res.ok) {
+                    mcpOpenBlockedCount = 0
+                    mcpOpenSuspended = false
+                }
                 registry.get(parsed.action)?.category?.let { mountState.touch(it, pinnedCats) }
                 val beforeIds = mountState.mountedIds()
                 mountState.tickTurn(pinnedCats)
                 val afterIds = mountState.mountedIds()
-                if (afterIds != beforeIds) {
-                    val built = buildTurnTools()
-                    activeTools = built.first; mountedTools = built.second; mcpIndex = built.third
-                    activeNames = activeTools.map { it.name }
-                    paramMap = activeTools.associate { it.name to it.paramNames() }
-                    responseFormat = if (useTagFallback) null else SchemaProtocol.buildActionResponseFormat(activeTools)
-                    val metaOnly = activeTools.filter { it.category == "_meta" }
-                    sysPrefix = buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
+                if (afterIds != beforeIds || (wasSuspended && !mcpOpenSuspended)) {
+                    refreshTools()
                 }
             }
 

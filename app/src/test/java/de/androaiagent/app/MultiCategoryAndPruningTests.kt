@@ -197,12 +197,28 @@ class MultiCategoryAndPruningTests {
 
         val m4 = de.androaiagent.app.core.agent.HybridDispatcher.match("wie funktioniert eine Taschenlampe?", "de")
         assertNull(m4)
+
+        val m5 = de.androaiagent.app.core.agent.HybridDispatcher.match("aktiviere die Taschenlampe dieses geräts", "de")
+        assertNotNull("Expected Fast-Path match for 'aktiviere'", m5)
+        assertEquals("set_flashlight", m5?.toolName)
+        assertEquals(true, m5?.args?.get("enabled"))
+
+        val m6 = de.androaiagent.app.core.agent.HybridDispatcher.match("deaktiviere die Taschenlampe", "de")
+        assertNotNull("Expected Fast-Path match for 'deaktiviere'", m6)
+        assertEquals("set_flashlight", m6?.toolName)
+        assertEquals(false, m6?.args?.get("enabled"))
+
+        val m7 = de.androaiagent.app.core.agent.HybridDispatcher.match("schalte die Taschenlampe aus", "de")
+        assertNotNull(m7)
+        assertEquals("set_flashlight", m7?.toolName)
+        assertEquals(false, m7?.args?.get("enabled"))
     }
 
     @Test
     fun testMcpOpenSchemaExcludesAlreadyMountedCategories() = runBlocking {
         val reg = sampleRegistry()
         var capturedOpenEnum: List<String> = emptyList()
+        var capturedSystemPrompt = ""
         val fakeClient = object : LlmClient {
             override suspend fun listModels() = listOf("fake")
             override suspend fun chatCompletion(
@@ -217,6 +233,7 @@ class MultiCategoryAndPruningTests {
                 onToken: ((String) -> Unit)?,
                 onRetry: ((String, Int, Int) -> Unit)?
             ): CompletionResult {
+                capturedSystemPrompt = messages.firstOrNull { it.first == "system" }?.second.orEmpty()
                 val oneOf = responseFormat?.optJSONObject("json_schema")?.optJSONObject("schema")?.optJSONArray("oneOf")
                 if (oneOf != null) {
                     for (i in 0 until oneOf.length()) {
@@ -250,5 +267,73 @@ class MultiCategoryAndPruningTests {
         engine.runTurn("Timer 5 Minuten stellen", forceSlm = true)
         assertFalse("Already mounted 'timer' must NOT be offered in mcp_open enum: $capturedOpenEnum", "timer" in capturedOpenEnum)
         assertTrue("Unmounted 'notes' should still be in mcp_open enum", "notes" in capturedOpenEnum)
+        assertFalse("System prompt must not leak internal OBSERVATION marker", capturedSystemPrompt.contains("OBSERVATION"))
+    }
+
+    @Test
+    fun testMcpOpenCircuitBreakerRemovesMetaToolAfterRepeatedLoops() = runBlocking {
+        val reg = sampleRegistry()
+        val hasMetaOpenPerTurn = mutableListOf<Boolean>()
+        val openEnumsPerTurn = mutableListOf<List<String>>()
+        val replies = ArrayDeque(listOf(
+            """{"action":"${McpCatalog.META_OPEN}","category":"notes"}""",
+            """{"action":"${McpCatalog.META_OPEN}","category":"calendar"}""",
+            """{"action":"${McpCatalog.META_OPEN}","category":"notes"}""",     // 1st loop break -> notes dropped from enum
+            """{"action":"${McpCatalog.META_OPEN}","category":"calendar"}""",  // 2nd loop break -> mcp_open removed completely
+            """{"action":"final_answer","message":"Fertig."}"""
+        ))
+        val fakeClient = object : LlmClient {
+            override suspend fun listModels() = listOf("fake")
+            override suspend fun chatCompletion(
+                messages: List<Pair<String, String>>,
+                model: String?,
+                maxTokens: Int,
+                temperature: Double,
+                stop: List<String>,
+                responseFormat: JSONObject?,
+                enableThinking: Boolean,
+                stream: Boolean,
+                onToken: ((String) -> Unit)?,
+                onRetry: ((String, Int, Int) -> Unit)?
+            ): CompletionResult {
+                val oneOf = responseFormat?.optJSONObject("json_schema")?.optJSONObject("schema")?.optJSONArray("oneOf")
+                var foundOpen = false
+                val enumVals = mutableListOf<String>()
+                if (oneOf != null) {
+                    for (i in 0 until oneOf.length()) {
+                        val v = oneOf.getJSONObject(i)
+                        val act = v.optJSONObject("properties")?.optJSONObject("action")?.optString("const")
+                        if (act == McpCatalog.META_OPEN) {
+                            foundOpen = true
+                            val arr = v.optJSONObject("properties")?.optJSONObject("category")?.optJSONArray("enum")
+                            if (arr != null) for (j in 0 until arr.length()) enumVals.add(arr.getString(j))
+                        }
+                    }
+                }
+                hasMetaOpenPerTurn.add(foundOpen)
+                openEnumsPerTurn.add(enumVals)
+                return CompletionResult(
+                    content = replies.removeFirst(),
+                    finishReason = "stop",
+                    model = "fake",
+                    tokensPerSec = 20.0,
+                    elapsedMs = 20L
+                )
+            }
+        }
+        val engine = AgentEngine(
+            registry = reg,
+            policy = PolicyEngine(),
+            settingsProvider = {
+                AgentSettings(progressiveMcpEnabled = true, fastPathEnabled = false, thermalPacingEnabled = false)
+            },
+            llmClientProvider = { fakeClient },
+            telemetryProvider = { DeviceTelemetry(batteryPercent = 80, isCharging = true, temperatureC = 30.0) },
+            hooks = noOpHooks()
+        )
+        val res = engine.runTurn("Starte Aufgabe", forceSlm = true)
+        assertEquals("Fertig.", res.reply)
+        assertFalse("Blocked 'notes' must be dropped from mcp_open enum on turn 4: ${openEnumsPerTurn[3]}", "notes" in openEnumsPerTurn[3])
+        assertFalse("After 2 loop breaks, mcp_open must be completely suspended on turn 5", hasMetaOpenPerTurn[4])
     }
 }
