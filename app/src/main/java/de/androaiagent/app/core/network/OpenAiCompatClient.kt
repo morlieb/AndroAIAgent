@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 open class LlmApiException(
@@ -47,10 +48,20 @@ interface LlmClient {
     ): CompletionResult
 }
 
+internal data class ParsedSseOutput(
+    val content: String,
+    val reasoning: String,
+    val finishReason: String,
+    val model: String,
+    val usageTokens: Int,
+    val chunks: Int
+)
+
 /**
  * OpenAI-compatible HTTP/1.1 client with NetworkFirewall enforcement,
- * explicit Content-Length (avoids 411), hard max_tokens<=2048 clamp, serial Mutex (n_parallel=1),
- * SSE streaming, and exponential backoff on 503 busy/no_model.
+ * OpenRouter cloud compatibility (Nemotron 3.5 Super VL reasoning, headers,
+ * no chat_template_kwargs on public cloud APIs), explicit Content-Length,
+ * SSE streaming, and exponential backoff on 429/503/408.
  */
 class OpenAiCompatClient(
     private val baseUrlProvider: () -> String,
@@ -61,16 +72,147 @@ class OpenAiCompatClient(
 ) : LlmClient {
     private val serialMutex = Mutex()
     private val maxResponseBytes = 2 * 1024 * 1024
+    private val maxModelsResponseBytes = 8 * 1024 * 1024
     @Volatile private var cachedModel: String? = null
+
+    companion object {
+        internal fun isOpenRouterHost(urlStr: String): Boolean {
+            val host = runCatching { URI(urlStr.trim()).host?.lowercase()?.trim('[', ']') }.getOrNull() ?: return false
+            return host == "openrouter.ai" || host.endsWith(".openrouter.ai")
+        }
+
+        internal fun isLocalOrPrivateHost(urlStr: String): Boolean {
+            val host = runCatching { URI(urlStr.trim()).host?.lowercase()?.trim('[', ']') }.getOrNull() ?: return false
+            val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host.startsWith("127.")
+            return isLoopback || NetworkFirewall.isPrivateIpv4OrTailscale(host)
+        }
+
+        internal fun normalizeBaseUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return trimmed
+            if (isOpenRouterHost(trimmed)) {
+                val uri = runCatching { URI(trimmed) }.getOrNull()
+                val path = uri?.path?.trimEnd('/').orEmpty()
+                return when {
+                    path.isEmpty() -> "$trimmed/api/v1"
+                    path.endsWith("/api") -> "$trimmed/v1"
+                    path.endsWith("/v1") -> trimmed
+                    else -> "$trimmed/v1"
+                }
+            }
+            return if (trimmed.endsWith("/v1")) trimmed else "$trimmed/v1"
+        }
+
+        internal fun buildChatPayload(
+            url: String,
+            modelId: String,
+            messages: List<Pair<String, String>>,
+            maxTokens: Int,
+            temperature: Double,
+            stop: List<String>,
+            responseFormat: JSONObject?,
+            enableThinking: Boolean,
+            stream: Boolean
+        ): JSONObject {
+            val isLocal = isLocalOrPrivateHost(url)
+            val isOpenRouter = isOpenRouterHost(url)
+            val maxCap = if (isLocal) 2048 else 4096
+
+            val msgArray = JSONArray()
+            for ((role, content) in messages) {
+                val safeRole = if (role in setOf("system", "user", "assistant")) role else "user"
+                msgArray.put(JSONObject().put("role", safeRole).put("content", content))
+            }
+
+            val payload = JSONObject()
+                .put("model", modelId)
+                .put("messages", msgArray)
+                .put("max_tokens", maxTokens.coerceIn(1, maxCap))
+                .put("temperature", temperature.coerceIn(0.0, 2.0))
+                .put("stream", stream)
+
+            if (isLocal) {
+                // llama.cpp / vLLM local template extension — omit on public cloud APIs
+                payload.put("chat_template_kwargs", JSONObject().put("enable_thinking", enableThinking))
+            }
+            if (isOpenRouter) {
+                // OpenRouter unified reasoning control (e.g. Nemotron 3.5 Super VL defaults to on)
+                payload.put("reasoning", JSONObject().put("enabled", enableThinking))
+            }
+            if (stream) {
+                payload.put("stream_options", JSONObject().put("include_usage", true))
+            }
+            if (stop.isNotEmpty()) {
+                payload.put("stop", JSONArray(stop))
+            }
+            if (responseFormat != null) {
+                payload.put("response_format", responseFormat)
+            }
+            return payload
+        }
+
+        private fun safeOptText(obj: JSONObject?, key: String): String {
+            if (obj == null || obj.isNull(key)) return ""
+            val v = obj.optString(key, "")
+            return if (v == "null") "" else v
+        }
+
+        internal fun parseSseLines(
+            lines: Sequence<String>,
+            maxBytes: Int = 2 * 1024 * 1024,
+            onToken: ((String) -> Unit)? = null
+        ): ParsedSseOutput {
+            val contentBuf = StringBuilder()
+            val reasonBuf = StringBuilder()
+            var finish = "stop"
+            var model = ""
+            var usageTokens = 0
+            var chunks = 0
+
+            for (line in lines) {
+                if (contentBuf.length >= maxBytes) break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val data = trimmed.removePrefix("data:").trim()
+                if (data == "[DONE]") break
+                val evt = try {
+                    JSONObject(data)
+                } catch (_: Exception) {
+                    continue
+                }
+                safeOptText(evt, "model").takeIf { it.isNotBlank() }?.let { model = it }
+                evt.optJSONObject("usage")?.optInt("completion_tokens", 0)?.let {
+                    if (it > 0) usageTokens = it
+                }
+                val choice = evt.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                safeOptText(choice, "finish_reason").takeIf { it.isNotBlank() }?.let { finish = it }
+                val delta = choice.optJSONObject("delta") ?: continue
+
+                val piece = safeOptText(delta, "content")
+                if (piece.isNotEmpty()) {
+                    contentBuf.append(piece)
+                    chunks++
+                    onToken?.invoke(piece)
+                }
+                val rpiece = safeOptText(delta, "reasoning_content").ifEmpty { safeOptText(delta, "reasoning") }
+                if (rpiece.isNotEmpty()) {
+                    reasonBuf.append(rpiece)
+                    chunks++
+                }
+            }
+            return ParsedSseOutput(contentBuf.toString(), reasonBuf.toString(), finish, model, usageTokens, chunks)
+        }
+    }
 
     private fun normalizedV1Base(): String {
         val raw = baseUrlProvider().trim().trimEnd('/')
+        val normalized = normalizeBaseUrl(raw)
         val key = apiKeyProvider()
-        val verdict = NetworkFirewall.validate(raw, networkModeProvider(), key.isNotBlank())
+        val verdict = NetworkFirewall.validate(normalized, networkModeProvider(), key.isNotBlank())
         if (!verdict.allowed) {
             throw LlmApiException("Firewall blocked URL: ${verdict.reason}")
         }
-        return if (raw.endsWith("/v1")) raw else "$raw/v1"
+        return normalized
     }
 
     private fun openConnection(urlStr: String, method: String, connectTimeoutMs: Int = 8_000): HttpURLConnection {
@@ -80,6 +222,10 @@ class OpenAiCompatClient(
             connectTimeout = connectTimeoutMs
             readTimeout = timeoutMs
             setRequestProperty("Connection", "close")
+            if (isOpenRouterHost(urlStr)) {
+                setRequestProperty("HTTP-Referer", "https://github.com/morlieb/AndroAIAgent")
+                setRequestProperty("X-Title", "AndroAIAgent")
+            }
             val key = apiKeyProvider()
             if (key.isNotBlank()) setRequestProperty("Authorization", "Bearer $key")
         }
@@ -92,15 +238,20 @@ class OpenAiCompatClient(
         try {
             val errObj = JSONObject(body).optJSONObject("error")
             if (errObj != null) {
-                code = errObj.optString("code").ifBlank { errObj.optString("type") }.ifBlank { null }
-                msg = errObj.optString("message").ifBlank { msg }
+                code = safeOptText(errObj, "code").ifBlank { safeOptText(errObj, "type") }.ifBlank { null }
+                msg = safeOptText(errObj, "message").ifBlank { msg }
             }
         } catch (_: Exception) {
         }
+        val schemaUnsupportedHints = listOf(
+            "unsupported", "response_format", "json_schema", "oneof",
+            "structured", "additionalproperties", "schema"
+        )
         return when {
             status == 503 && code == "server_busy" -> LlmBusyException(msg)
             status == 503 && code == "no_model" -> LlmNoModelException(msg)
-            status == 400 && (code == "unsupported_parameter" || msg.contains("unsupported", true) || msg.contains("response_format", true)) ->
+            (status == 400 || status == 422) &&
+                (code == "unsupported_parameter" || schemaUnsupportedHints.any { msg.contains(it, ignoreCase = true) }) ->
                 LlmUnsupportedException(msg)
             else -> LlmApiException(msg, status, code)
         }
@@ -108,12 +259,12 @@ class OpenAiCompatClient(
 
     override suspend fun listModels(): List<String> {
         val url = "${normalizedV1Base()}/models"
-        val conn = openConnection(url, "GET", connectTimeoutMs = 4_000)
+        val conn = openConnection(url, "GET", connectTimeoutMs = 6_000)
         try {
             conn.setRequestProperty("Accept", "application/json")
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(maxResponseBytes) } ?: ""
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(maxModelsResponseBytes) } ?: ""
             if (status >= 400) throw parseError(status, body)
             val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
             val models = mutableListOf<String>()
@@ -146,30 +297,17 @@ class OpenAiCompatClient(
     ): CompletionResult {
         val url = "${normalizedV1Base()}/chat/completions"
         val modelId = model?.takeIf { it.isNotBlank() } ?: cachedModel ?: runCatching { listModels().firstOrNull() }.getOrNull() ?: "local"
-
-        val msgArray = JSONArray()
-        for ((role, content) in messages) {
-            val safeRole = if (role in setOf("system", "user", "assistant")) role else "user"
-            msgArray.put(JSONObject().put("role", safeRole).put("content", content))
-        }
-
-        val payload = JSONObject()
-            .put("model", modelId)
-            .put("messages", msgArray)
-            .put("max_tokens", maxTokens.coerceIn(1, 2048)) // AndroAIAgent hard limit
-            .put("temperature", temperature.coerceIn(0.0, 2.0))
-            .put("stream", stream)
-            .put("chat_template_kwargs", JSONObject().put("enable_thinking", enableThinking))
-
-        if (stream) {
-            payload.put("stream_options", JSONObject().put("include_usage", true))
-        }
-        if (stop.isNotEmpty()) {
-            payload.put("stop", JSONArray(stop))
-        }
-        if (responseFormat != null) {
-            payload.put("response_format", responseFormat)
-        }
+        val payload = buildChatPayload(
+            url = url,
+            modelId = modelId,
+            messages = messages,
+            maxTokens = maxTokens,
+            temperature = temperature,
+            stop = stop,
+            responseFormat = responseFormat,
+            enableThinking = enableThinking,
+            stream = stream
+        )
         val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
 
         return serialMutex.withLock {
@@ -188,6 +326,12 @@ class OpenAiCompatClient(
                     onRetry?.invoke("no_model", attempt + 1, maxRetries)
                     delay(500L shl attempt)
                 } catch (e: LlmApiException) {
+                    if (e.statusCode == 429 && attempt < maxRetries) {
+                        lastErr = e
+                        onRetry?.invoke("HTTP 429", attempt + 1, maxRetries)
+                        delay((1500L shl attempt).coerceAtMost(6000L))
+                        continue
+                    }
                     if (e.statusCode == 408 && attempt < maxRetries) {
                         lastErr = e
                         onRetry?.invoke("HTTP 408", attempt + 1, maxRetries)
@@ -244,10 +388,10 @@ class OpenAiCompatClient(
         val root = JSONObject(body)
         val choice = root.optJSONArray("choices")?.optJSONObject(0)
         val msg = choice?.optJSONObject("message")
-        val content = msg?.optString("content") ?: ""
-        val reasoning = msg?.optString("reasoning_content") ?: ""
-        val finish = choice?.optString("finish_reason")?.ifBlank { "stop" } ?: "stop"
-        val model = root.optString("model")
+        val content = safeOptText(msg, "content")
+        val reasoning = safeOptText(msg, "reasoning_content").ifEmpty { safeOptText(msg, "reasoning") }
+        val finish = safeOptText(choice, "finish_reason").ifBlank { "stop" }
+        val model = safeOptText(root, "model")
         val compTokens = root.optJSONObject("usage")?.optInt("completion_tokens", 0) ?: 0
         val elapsedMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(1L)
         val tokensEst = if (compTokens > 0) compTokens else maxOf(1, content.length / 4)
@@ -257,49 +401,13 @@ class OpenAiCompatClient(
     }
 
     private fun readSse(conn: HttpURLConnection, startedNanos: Long, onToken: ((String) -> Unit)?): CompletionResult {
-        val contentBuf = StringBuilder()
-        val reasonBuf = StringBuilder()
-        var finish = "stop"
-        var model = ""
-        var usageTokens = 0
-        var chunks = 0
-
-        BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
-            while (contentBuf.length < maxResponseBytes) {
-                val line = reader.readLine() ?: break
-                val trimmed = line.trim()
-                if (!trimmed.startsWith("data:")) continue
-                val data = trimmed.removePrefix("data:").trim()
-                if (data == "[DONE]") break
-                val evt = try {
-                    JSONObject(data)
-                } catch (_: Exception) {
-                    continue
-                }
-                evt.optString("model").takeIf { it.isNotBlank() }?.let { model = it }
-                evt.optJSONObject("usage")?.optInt("completion_tokens", 0)?.let {
-                    if (it > 0) usageTokens = it
-                }
-                val choice = evt.optJSONArray("choices")?.optJSONObject(0) ?: continue
-                choice.optString("finish_reason").takeIf { it.isNotBlank() && it != "null" }?.let { finish = it }
-                val delta = choice.optJSONObject("delta") ?: continue
-                val piece = delta.optString("content", "")
-                if (piece.isNotEmpty() && piece != "null") {
-                    contentBuf.append(piece)
-                    chunks++
-                    onToken?.invoke(piece)
-                }
-                val rpiece = delta.optString("reasoning_content", "")
-                if (rpiece.isNotEmpty() && rpiece != "null") {
-                    reasonBuf.append(rpiece)
-                    chunks++
-                }
-            }
+        val parsed = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).useLines { seq ->
+            parseSseLines(seq, maxResponseBytes, onToken)
         }
         val elapsedMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(1L)
-        val tokensEst = if (usageTokens > 0) usageTokens else maxOf(chunks, contentBuf.length / 4)
-        val tps = if (contentBuf.isNotEmpty() || reasonBuf.isNotEmpty()) tokensEst / (elapsedMs / 1000.0) else 0.0
-        return CompletionResult(contentBuf.toString(), reasonBuf.toString(), finish, model, tps, elapsedMs)
+        val tokensEst = if (parsed.usageTokens > 0) parsed.usageTokens else maxOf(parsed.chunks, parsed.content.length / 4)
+        val tps = if (parsed.content.isNotEmpty() || parsed.reasoning.isNotEmpty()) tokensEst / (elapsedMs / 1000.0) else 0.0
+        return CompletionResult(parsed.content, parsed.reasoning, parsed.finishReason, parsed.model, tps, elapsedMs)
     }
 }
 

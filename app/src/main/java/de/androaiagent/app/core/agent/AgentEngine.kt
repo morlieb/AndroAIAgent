@@ -599,7 +599,7 @@ class AgentEngine(
 
             var effMaxTokens = settings.maxTokens
             var effCtx = settings.nCtx
-            if (settings.thermalPacingEnabled) {
+            if (settings.thermalPacingEnabled && settings.engineMode == de.androaiagent.app.core.config.EngineMode.EMBEDDED_NATIVE) {
                 val advice = DeviceProfiles.evaluateThermalAndBattery(
                     DeviceProfiles.XIAOMI_14T_PRO,
                     telemetryProvider(),
@@ -612,6 +612,9 @@ class AgentEngine(
                     emit(trace, "thermal", I18n.t(lang, "status_thermal", "reason" to advice.reason, "ms" to advice.cooldownMs))
                     delay(advice.cooldownMs)
                 }
+            }
+            if (settings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API && settings.enableThinking) {
+                effMaxTokens = maxOf(effMaxTokens, 2048)
             }
 
             working = compactIfNeeded(sysPrefix, working, effCtx, lang, trace, step = step).toMutableList()
@@ -646,6 +649,7 @@ class AgentEngine(
                 if (!useTagFallback && responseFormat != null) {
                     useTagFallback = true
                     responseFormat = null
+                    streamBuf.setLength(0)
                     sysPrefix = if (useProgressive) {
                         val metaOnly = activeTools.filter { it.category == "_meta" }
                         buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, true, metaOnly)
@@ -662,11 +666,21 @@ class AgentEngine(
                             stop = listOf("</tool_call>"),
                             responseFormat = null,
                             enableThinking = settings.enableThinking,
-                            stream = settings.streamEnabled
+                            stream = settings.streamEnabled,
+                            onToken = { tok ->
+                                streamBuf.append(tok)
+                                streamCallback(streamBuf.toString())
+                            },
+                            onRetry = { reason, a, m ->
+                                emit(trace, "retry", I18n.t(lang, "status_retry", "reason" to reason, "attempt" to a, "max" to m))
+                            }
                         )
                     } catch (e2: LlmApiException) {
                         hooks.saveTask(taskId, "paused_waiting_model", step - 1, serializeState(working, seenCallsInit, tainted), error = e2.message ?: "error")
-                        return AgentResponse(I18n.t(lang, "task_paused", "id" to taskId), lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
+                        val detail = e2.message?.takeIf { it.isNotBlank() }?.let {
+                            "\n(${e2.statusCode?.let { c -> "HTTP $c: " } ?: ""}${it.take(180)})"
+                        }.orEmpty()
+                        return AgentResponse(I18n.t(lang, "task_paused", "id" to taskId) + detail, lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
                     }
                 } else {
                     val msg = I18n.t(lang, "llm_error", "err" to "unsupported_parameter")
@@ -675,7 +689,10 @@ class AgentEngine(
                 }
             } catch (e: LlmApiException) {
                 hooks.saveTask(taskId, "paused_waiting_model", step - 1, serializeState(working, seenCallsInit, tainted), error = e.message ?: "unreachable")
-                val msg = I18n.t(lang, "task_paused", "id" to taskId)
+                val detail = e.message?.takeIf { it.isNotBlank() }?.let {
+                    "\n(${e.statusCode?.let { c -> "HTTP $c: " } ?: ""}${it.take(180)})"
+                }.orEmpty()
+                val msg = I18n.t(lang, "task_paused", "id" to taskId) + detail
                 return AgentResponse(msg, lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
             }
 

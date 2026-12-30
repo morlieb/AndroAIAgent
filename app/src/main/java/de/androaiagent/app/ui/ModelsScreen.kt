@@ -163,32 +163,81 @@ fun ModelsTab(
             )
         }
 
-        // 3. Installed Local Models + SAF Import
+        // 3. Installed Local Models + HF Token + SAF Import
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        if (isEn) "Installed Models (${state.localModels.size})" else "Installierte Modelle (${state.localModels.size})",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        if (isEn) "${String.format("%.1f", state.storageFreeGb)} GB free storage"
-                        else "${String.format("%.1f", state.storageFreeGb)} GB Speicher frei",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                OutlinedButton(
-                    onClick = onPickLocalGguf,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(".gguf Import", fontSize = 12.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (isEn) "Installed Models (${state.localModels.size})" else "Installierte Modelle (${state.localModels.size})",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            if (isEn) "${String.format("%.1f", state.storageFreeGb)} GB free storage"
+                            else "${String.format("%.1f", state.storageFreeGb)} GB Speicher frei",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { showHfToken = !showHfToken },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                if (state.settings.hasHfToken) Icons.Default.Key else Icons.Default.LockOpen,
+                                contentDescription = "HF Token",
+                                modifier = Modifier.size(15.dp),
+                                tint = if (state.settings.hasHfToken) AmoledColors.Emerald else AmoledColors.TextSecondary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (state.settings.hasHfToken) "Token ✓" else "HF Token", fontSize = 11.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onPickLocalGguf,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(".gguf", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showHfToken) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                        border = BorderStroke(1.dp, AmoledColors.BorderGlow)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = hfTokenInput,
+                                onValueChange = { hfTokenInput = it },
+                                label = { Text("hf_... (optional für Gated Repos)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    vm.saveHfToken(hfTokenInput)
+                                    hfTokenInput = ""
+                                    showHfToken = false
+                                },
+                                shape = RoundedCornerShape(14.dp)
+                            ) { Text("OK") }
+                        }
+                    }
                 }
             }
         }
@@ -396,7 +445,7 @@ fun ModelsTab(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("Nanbeige4.3-3B", "Qwen3.5", "Qwen2.5-3B", "Gemma-3", "Llama-3.2", "Granite", "Phi-4-mini", "LFM2.5").forEach { tag ->
+                        listOf("Dory2.0-4B", "MiniCPM5", "Nanbeige4.3-3B", "Qwen4", "Qwen3.5", "Gemma-3", "Llama-3.2", "Granite", "LFM2.5").forEach { tag ->
                             SuggestionChip(
                                 onClick = {
                                     searchQuery = tag

@@ -11,7 +11,8 @@ data class ModelRecommendation(
     val hfRepo: String,
     val hfFilename: String,
     val roleDe: String,
-    val roleEn: String
+    val roleEn: String,
+    val extraHfFilenames: List<String> = emptyList()
 )
 
 data class DeviceProfile(
@@ -88,49 +89,63 @@ object DeviceProfiles {
             minRamGb = 4.2,
             expectedTpsNote = "Live k=1..4 Loops · CPU+GPU Hybrid",
             recommendedCtx = 4096,
-            hfRepo = "nvidia/Dory-2.0-4B-GGUF",
-            hfFilename = "Dory-2.0-4B-Q4_K_M.gguf",
+            hfRepo = "netprojects/Nemotron-Labs-Dory2.0-4B-GGUF",
+            hfFilename = "Nemotron-Labs-Dory2.0-4B-Q4_K_M.gguf",
             roleDe = "Looped Hybrid GDP mit live umschaltbaren Recurrence-Loops (k=1..4) & Self-Speculative Decoding",
             roleEn = "Looped Hybrid GDP with live k=1..4 recurrence loop switching & self-speculative decoding"
         ),
         ModelRecommendation(
             id = "dory-2.0-4b-q6",
             displayName = "NVIDIA Dory 2.0 4B (HQ)",
-            quant = "Q6_K",
+            quant = "Q6_K_XL",
             sizeGb = 3.55,
             minRamGb = 5.2,
-            expectedTpsNote = "HQ 6-Bit · Live k=1..4 Loops",
+            expectedTpsNote = "HQ 6-Bit Dynamic · Live k=1..4 Loops",
             recommendedCtx = 4096,
-            hfRepo = "nvidia/Dory-2.0-4B-GGUF",
-            hfFilename = "Dory-2.0-4B-Q6_K.gguf",
-            roleDe = "Maximale Dory-2.0-Präzision für komplexe Agenten-Pläne & JSON-Schemas",
-            roleEn = "Maximum Dory 2.0 accuracy for complex multi-step plans & strict JSON schemas"
+            hfRepo = "maternion/Nemotron-Labs-Dory2.0-4B-GGUF",
+            hfFilename = "NVIDIA-Nemotron-Labs-Dory2.0-4B-Q6_K_XL.gguf",
+            roleDe = "Maximale Dory-2.0-Präzision (maternion Q6_K_XL) für komplexe Agenten-Pläne & JSON-Schemas",
+            roleEn = "Maximum Dory 2.0 accuracy (maternion Q6_K_XL) for complex multi-step plans & strict JSON schemas"
+        ),
+        ModelRecommendation(
+            id = "minicpm5-15b-iq2m",
+            displayName = "MiniCPM5 15B-A2.5B (Compact)",
+            quant = "IQ2_M",
+            sizeGb = 5.95,
+            minRamGb = 6.0,
+            expectedTpsNote = "Flash-Streaming MoE (~2.5B aktiv · 3.17 bpw)",
+            recommendedCtx = 4096,
+            hfRepo = "maternion/MiniCPM5-15B-A2.5B-GGUF",
+            hfFilename = "MiniCPM5-15B-A2.5B-IQ2_M-3.17bpw.gguf",
+            roleDe = "Kompaktes 15B-MoE (maternion IQ2_M) — schnell & speichersparend auf 12 GB Smartphones",
+            roleEn = "Compact 15B MoE (maternion IQ2_M) — fast & memory-friendly on 12 GB phones"
         ),
         ModelRecommendation(
             id = "minicpm5-15b-a2.5b",
             displayName = "MiniCPM5 15B-A2.5B (MoE)",
             quant = "Q4_K_M",
-            sizeGb = 9.10,
+            sizeGb = 8.49,
             minRamGb = 6.5,
-            expectedTpsNote = "Flash-Streaming MoE (~2.5B aktiv)",
+            expectedTpsNote = "Flash-Streaming MoE (~2.5B aktiv · Offiziell)",
             recommendedCtx = 4096,
             hfRepo = "openbmb/MiniCPM5-15B-A2.5B-GGUF",
             hfFilename = "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
-            roleDe = "15B-MoE mit nur 2,5B aktiven Parametern via O_DIRECT Flash-Streaming + LRU-Expert-Cache",
-            roleEn = "15B MoE with 2.5B active params via direct flash streaming + LRU expert cache"
+            roleDe = "Offizielles OpenBMB 15B-MoE mit nur 2,5B aktiven Parametern via Direct Flash-Streaming",
+            roleEn = "Official OpenBMB 15B MoE with 2.5B active params via direct flash streaming"
         ),
         ModelRecommendation(
             id = "qwen4-35b-a3b",
             displayName = "Qwen 4 35B-A3B (MoE)",
-            quant = "IQ2_XXS",
-            sizeGb = 9.80,
+            quant = "UD-IQ2_XXS",
+            sizeGb = 11.9,
             minRamGb = 6.8,
-            expectedTpsNote = "Flash-Streaming MoE + DFlash2",
+            expectedTpsNote = "2-Shard Split · Flash-MoE + DFlash2",
             recommendedCtx = 4096,
-            hfRepo = "Qwen/Qwen4-35B-A3B-GGUF",
-            hfFilename = "Qwen4-35B-A3B-IQ2_XXS.gguf",
-            roleDe = "Starkes 35B-Flagship-MoE mit Expert-Streaming & optionalem DFlash2-Drafter",
-            roleEn = "Powerful 35B flagship MoE with expert streaming & optional DFlash2 drafter"
+            hfRepo = "unsloth/Qwen4-35B-A3B-GGUF",
+            hfFilename = "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+            roleDe = "Starkes 35B-Flagship-MoE (2 Split-Shards) mit Expert-Streaming & optionalem DFlash2-Drafter",
+            roleEn = "Powerful 35B flagship MoE (2 split shards) with expert streaming & optional DFlash2 drafter",
+            extraHfFilenames = listOf("UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf")
         ),
         ModelRecommendation(
             id = "nanbeige-4.3-3b-q4",

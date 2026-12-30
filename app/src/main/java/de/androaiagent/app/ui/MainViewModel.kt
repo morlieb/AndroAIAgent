@@ -355,12 +355,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else throw firstErr
                 }
 
+                var totalDownloadedBytes = file.length()
+                val totalShards = 1 + rec.extraHfFilenames.size
+                rec.extraHfFilenames.forEachIndexed { idx, extraFile ->
+                    val partLabel = "${rec.displayName} (Teil ${idx + 2}/$totalShards)"
+                    val shard = container.modelDownloader.downloadGguf(
+                        repoId = rec.hfRepo,
+                        filename = extraFile,
+                        displayName = partLabel,
+                        hfToken = token,
+                        expectedSizeBytes = 0L,
+                        onProgressNotify = { p ->
+                            val pct = (p.fraction * 100f).toInt().coerceIn(0, 100)
+                            val mbps = String.format("%.1f", p.speedMBps)
+                            AgentForegroundService.startOrUpdate(app, "Lade $partLabel", "$pct% · $mbps MB/s", pct)
+                        }
+                    )
+                    totalDownloadedBytes += shard.length()
+                }
+
                 val saved = container.repos.models.upsert(
                     repoId = rec.hfRepo,
                     filename = file.name,
                     displayName = "${rec.displayName} (${HuggingFaceHub.extractQuantTag(file.name)})",
                     filePath = file.canonicalPath,
-                    sizeBytes = file.length(),
+                    sizeBytes = totalDownloadedBytes,
                     quant = HuggingFaceHub.extractQuantTag(file.name)
                 )
                 updateSettings { it.copy(engineMode = EngineMode.EMBEDDED_NATIVE, activeModelPath = saved.filePath, mockMode = false) }
@@ -841,10 +860,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val models = container.activeLlmClient().listModels()
+                val override = _state.value.settings.modelOverride.trim()
+                val summary = when {
+                    models.isEmpty() -> "Bereit (kein Modell geladen)"
+                    models.size > 6 && override.isNotBlank() ->
+                        "OK (${models.size} Modelle · aktiv: $override ${if (override in models) "✓" else "(Custom)"})"
+                    models.size > 6 ->
+                        "OK (${models.size} Modelle: ${models.take(4).joinToString()}, …)"
+                    override.isNotBlank() ->
+                        "OK: ${models.joinToString()} · aktiv: $override"
+                    else ->
+                        "OK: ${models.joinToString()}"
+                }
                 _state.update {
                     it.copy(
                         loadedModels = models,
-                        connectionStatus = if (models.isEmpty()) "Bereit (kein Modell geladen)" else "OK: ${models.joinToString()}"
+                        connectionStatus = summary
                     )
                 }
             } catch (e: Exception) {

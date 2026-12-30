@@ -164,7 +164,17 @@ class MainActivity : FragmentActivity() {
 
                     Scaffold(
                         containerColor = AmoledColors.Background,
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        snackbarHost = {
+                            SnackbarHost(snackbarHostState) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = androidx.compose.ui.graphics.Color(0xFF16243E),
+                                    contentColor = AmoledColors.TextPrimary,
+                                    actionColor = AmoledColors.Cyan,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                                )
+                            }
+                        },
                         topBar = {
                             Column(modifier = Modifier.fillMaxWidth().background(AmoledColors.Background)) {
                                 Surface(color = AmoledColors.Surface, tonalElevation = 2.dp) {
@@ -184,11 +194,16 @@ class MainActivity : FragmentActivity() {
                                                 color = AmoledColors.TextPrimary
                                             )
                                             val socPart = state.detectedSoc.ifBlank { "ARM64 Flagship" }
-                                            val sub = when {
-                                                state.loadedModel != null -> "Apex v16 · ${state.loadedModel!!.displayName}"
-                                                state.settings.engineMode == EngineMode.DEMO_MOCK -> "Demo-Modus · $socPart"
-                                                state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API -> "Externe API · ${state.settings.networkMode.name}"
-                                                else -> "Apex Infer v16 · $socPart"
+                                            val sub = when (state.settings.engineMode) {
+                                                EngineMode.EXTERNAL_OPENAI_API -> {
+                                                    val hostTag = if (state.settings.baseUrl.contains("openrouter.ai", true)) "OpenRouter" else "Cloud API"
+                                                    val modelTag = state.settings.modelOverride.substringAfter('/').ifBlank { state.settings.networkMode.name }
+                                                    "$hostTag · $modelTag"
+                                                }
+                                                EngineMode.DEMO_MOCK -> "Demo-Modus · $socPart"
+                                                EngineMode.EMBEDDED_NATIVE ->
+                                                    if (state.loadedModel != null) "Apex v16 · ${state.loadedModel!!.displayName}"
+                                                    else "Apex Infer v16 · $socPart"
                                             }
                                             Text(
                                                 sub,

@@ -220,6 +220,7 @@ fun SystemTab(
     var showCronSheet by remember { mutableStateOf(false) }
     var backupPass by remember { mutableStateOf("") }
     var apiUrlInput by remember(state.settings.baseUrl) { mutableStateOf(state.settings.baseUrl) }
+    var modelOverrideInput by remember(state.settings.modelOverride) { mutableStateOf(state.settings.modelOverride) }
     var apiKeyInput by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -233,7 +234,7 @@ fun SystemTab(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("Cron & Tasks", "14T Pro & HyperOS", "Sicherheit & Backup", "Externe API", "MCP & Tools", "Jobs ⚡").forEachIndexed { i, lbl ->
+                    listOf("Cron & Tasks", "14T Pro & HyperOS", "Sicherheit & Backup", "Cloud/API", "MCP & Tools", "Jobs ⚡").forEachIndexed { i, lbl ->
                         FilterChip(selected = section == i, onClick = { section = i }, label = { Text(lbl, fontSize = 12.sp) })
                     }
                 }
@@ -463,42 +464,157 @@ fun SystemTab(
                             border = BorderStroke(1.dp, AmoledColors.Border)
                         ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Optional: Externer OpenAI-Server (LAN / Tailscale)", style = MaterialTheme.typography.titleMedium)
+                                Text("Cloud LLM & Externe API (OpenRouter / LAN)", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Standardmäßig läuft alles lokal über die eingebaute Apex Infer v16 Engine (ARMv8.0+ runtime dotprod/i8mm + optionales Vulkan 1.3 DP4A). Optional kannst du hier einen lokalen OpenAI-kompatiblen Server anbinden:",
+                                    "Nutze OpenRouter (z.B. NVIDIA Nemotron 3.5 Super VL) zum Testen der agentischen Funktionen oder verbinde einen lokalen OpenAI-kompatiblen Server. Wechsel zur lokalen Apex Infer v16 Engine jederzeit mit 1 Tipp.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = AmoledColors.TextSecondary
                                 )
+
+                                // 1-tap provider presets
+                                Text("Schnell-Presets", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = apiUrlInput.contains("openrouter.ai", true) && modelOverrideInput == "nvidia/nemotron-3.5-super-vl",
+                                        onClick = {
+                                            apiUrlInput = "https://openrouter.ai/api/v1"
+                                            modelOverrideInput = "nvidia/nemotron-3.5-super-vl"
+                                            vm.setNetworkMode(NetworkMode.HTTPS_STRICT)
+                                        },
+                                        label = { Text("OpenRouter · Nemotron 3.5 Super", fontSize = 11.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = apiUrlInput.contains("openrouter.ai", true) && modelOverrideInput == "nvidia/nemotron-3.5-super-vl:free",
+                                        onClick = {
+                                            apiUrlInput = "https://openrouter.ai/api/v1"
+                                            modelOverrideInput = "nvidia/nemotron-3.5-super-vl:free"
+                                            vm.setNetworkMode(NetworkMode.HTTPS_STRICT)
+                                        },
+                                        label = { Text("OpenRouter · Nemotron 3.5 (Free)", fontSize = 11.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = apiUrlInput.contains("127.0.0.1") || apiUrlInput.contains("localhost"),
+                                        onClick = {
+                                            apiUrlInput = "http://127.0.0.1:8080/v1"
+                                            modelOverrideInput = ""
+                                            vm.setNetworkMode(NetworkMode.LOCALHOST_ONLY)
+                                        },
+                                        label = { Text("Lokal (127.0.0.1)", fontSize = 11.sp) }
+                                    )
+                                }
+
                                 OutlinedTextField(
                                     value = apiUrlInput,
                                     onValueChange = { apiUrlInput = it },
-                                    label = { Text("Base URL (z.B. http://127.0.0.1:8080/v1)") },
+                                    label = { Text("Base URL (z.B. https://openrouter.ai/api/v1)") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    NetworkMode.entries.forEach { m ->
-                                        FilterChip(selected = cfg.networkMode == m, onClick = { vm.setNetworkMode(m) }, label = { Text(m.name.take(9), fontSize = 10.5.sp) })
+
+                                OutlinedTextField(
+                                    value = modelOverrideInput,
+                                    onValueChange = { modelOverrideInput = it },
+                                    label = { Text("Modell-ID (z.B. nvidia/nemotron-3.5-super-vl)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "nvidia/nemotron-3.5-super-vl",
+                                        "nvidia/nemotron-3.5-super-vl:free",
+                                        "nvidia/nemotron-3-super-120b-a12b",
+                                        "nvidia/nemotron-3-ultra-550b-a55b:free"
+                                    ).forEach { id ->
+                                        SuggestionChip(
+                                            onClick = { modelOverrideInput = id },
+                                            label = { Text(id.substringAfter('/'), fontSize = 10.5.sp) }
+                                        )
                                     }
                                 }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        NetworkMode.LOCALHOST_ONLY to "LOCALHOST",
+                                        NetworkMode.PRIVATE_LAN_TAILSCALE to "LAN / TS",
+                                        NetworkMode.HTTPS_STRICT to "HTTPS + Key"
+                                    ).forEach { (m, label) ->
+                                        FilterChip(
+                                            selected = cfg.networkMode == m,
+                                            onClick = { vm.setNetworkMode(m) },
+                                            label = { Text(label, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+
                                 OutlinedTextField(
                                     value = apiKeyInput,
                                     onValueChange = { apiKeyInput = it },
-                                    label = { Text(if (cfg.hasApiKey) "API-Key (gespeichert ✓ — neu zum Überschreiben)" else "API-Key (optional)") },
+                                    label = {
+                                        Text(
+                                            if (cfg.hasApiKey) "API-Key gespeichert ✓ (neu zum Überschreiben)"
+                                            else "OpenRouter / API-Key (sk-or-...)"
+                                        )
+                                    },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    ToggleRow(
+                                        label = "Reasoning / Thinking",
+                                        checked = cfg.enableThinking,
+                                        onCheckedChange = { enabled ->
+                                            vm.updateSettings { it.copy(enableThinking = enabled) }
+                                        }
+                                    )
+                                    Text(
+                                        "Nemotron 3.5: AUS = schnelle Tool-Calls, AN = tiefes Reasoning",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AmoledColors.TextMuted
+                                    )
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            vm.updateSettings { it.copy(baseUrl = apiUrlInput, engineMode = EngineMode.EXTERNAL_OPENAI_API, mockMode = false) }
-                                            if (apiKeyInput.isNotBlank()) { vm.saveApiKey(apiKeyInput); apiKeyInput = "" }
+                                            val cleanUrl = apiUrlInput.trim()
+                                            val cleanModel = modelOverrideInput.trim()
+                                            vm.updateSettings {
+                                                it.copy(
+                                                    baseUrl = cleanUrl,
+                                                    modelOverride = cleanModel,
+                                                    engineMode = EngineMode.EXTERNAL_OPENAI_API,
+                                                    mockMode = false
+                                                )
+                                            }
+                                            if (apiKeyInput.isNotBlank()) {
+                                                vm.saveApiKey(apiKeyInput)
+                                                apiKeyInput = ""
+                                            }
                                             vm.testConnection()
                                         },
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Speichern & Testen") }
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Cloud aktivieren & Testen") }
+
+                                    if (cfg.engineMode == EngineMode.EXTERNAL_OPENAI_API) {
+                                        OutlinedButton(
+                                            onClick = { vm.setEngineMode(EngineMode.EMBEDDED_NATIVE) },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("Zurück zu Apex Infer (Lokal)") }
+                                    }
                                 }
                                 Text("Status: ${state.connectionStatus}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
                             }

@@ -243,4 +243,91 @@ class HardeningAndCoreTests {
         assertTrue(defaults.kvCacheQ8)
         assertEquals(4096, defaults.nCtx)
     }
+
+    @Test
+    fun testOpenRouterSupportAndHfPresets() {
+        val openAi = de.androaiagent.app.core.network.OpenAiCompatClient.Companion
+
+        // URL normalization + firewall compatibility
+        assertEquals("https://openrouter.ai/api/v1", openAi.normalizeBaseUrl("https://openrouter.ai"))
+        assertEquals("https://openrouter.ai/api/v1", openAi.normalizeBaseUrl("https://openrouter.ai/api"))
+        assertEquals("https://openrouter.ai/api/v1", openAi.normalizeBaseUrl("https://openrouter.ai/api/v1/"))
+        assertTrue(openAi.isOpenRouterHost("https://openrouter.ai/api/v1/chat/completions"))
+        assertFalse(openAi.isOpenRouterHost("http://127.0.0.1:8080/v1/chat/completions"))
+        assertTrue(NetworkFirewall.validate("https://openrouter.ai/api/v1", NetworkMode.HTTPS_STRICT, hasApiKey = true).allowed)
+        assertFalse(NetworkFirewall.validate("https://openrouter.ai/api/v1", NetworkMode.HTTPS_STRICT, hasApiKey = false).allowed)
+
+        // OpenRouter payload: no chat_template_kwargs, explicit reasoning toggle, max_tokens cap 4096
+        val orPayload = openAi.buildChatPayload(
+            url = "https://openrouter.ai/api/v1/chat/completions",
+            modelId = "nvidia/nemotron-3.5-super-vl",
+            messages = listOf("user" to "hi"),
+            maxTokens = 4096,
+            temperature = 0.1,
+            stop = emptyList(),
+            responseFormat = null,
+            enableThinking = false,
+            stream = true
+        )
+        assertFalse(orPayload.has("chat_template_kwargs"))
+        assertTrue(orPayload.has("reasoning"))
+        assertFalse(orPayload.getJSONObject("reasoning").getBoolean("enabled"))
+        assertEquals(4096, orPayload.getInt("max_tokens"))
+
+        val orThink = openAi.buildChatPayload(
+            url = "https://openrouter.ai/api/v1/chat/completions",
+            modelId = "nvidia/nemotron-3.5-super-vl:free",
+            messages = listOf("user" to "plan"),
+            maxTokens = 8192,
+            temperature = 0.1,
+            stop = emptyList(),
+            responseFormat = null,
+            enableThinking = true,
+            stream = true
+        )
+        assertTrue(orThink.getJSONObject("reasoning").getBoolean("enabled"))
+        assertEquals(4096, orThink.getInt("max_tokens"))
+
+        // Localhost payload: keeps chat_template_kwargs, omits reasoning, clamps max_tokens at 2048
+        val localPayload = openAi.buildChatPayload(
+            url = "http://127.0.0.1:8080/v1/chat/completions",
+            modelId = "local",
+            messages = listOf("user" to "hi"),
+            maxTokens = 4096,
+            temperature = 0.1,
+            stop = emptyList(),
+            responseFormat = null,
+            enableThinking = false,
+            stream = true
+        )
+        assertTrue(localPayload.has("chat_template_kwargs"))
+        assertFalse(localPayload.has("reasoning"))
+        assertEquals(2048, localPayload.getInt("max_tokens"))
+
+        // SSE parsing: OpenRouter delta.reasoning + delta.content: null must never emit literal "null"
+        val sse = sequenceOf(
+            """data: {"id":"1","model":"nvidia/nemotron-3.5-super-vl","choices":[{"delta":{"reasoning":"think ","content":null}}]}""",
+            """data: {"id":"1","choices":[{"delta":{"reasoning":"more","content":"{\"action\":\"final_answer\"}"}}]}""",
+            """data: {"id":"1","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":12}}""",
+            "data: [DONE]"
+        )
+        val streamed = mutableListOf<String>()
+        val parsed = openAi.parseSseLines(sse) { streamed.add(it) }
+        assertEquals("{\"action\":\"final_answer\"}", parsed.content)
+        assertEquals("think more", parsed.reasoning)
+        assertEquals("nvidia/nemotron-3.5-super-vl", parsed.model)
+        assertEquals(12, parsed.usageTokens)
+        assertFalse(streamed.any { it.contains("null") })
+
+        // Verify bogus HF repos were replaced by real public repos
+        val repos = DeviceProfiles.XIAOMI_14T_PRO_MODELS.map { it.hfRepo }.toSet()
+        assertFalse(repos.contains("nvidia/Dory-2.0-4B-GGUF"))
+        assertFalse(repos.contains("Qwen/Qwen4-35B-A3B-GGUF"))
+        assertTrue(repos.contains("netprojects/Nemotron-Labs-Dory2.0-4B-GGUF"))
+        assertTrue(repos.contains("maternion/Nemotron-Labs-Dory2.0-4B-GGUF"))
+        assertTrue(repos.contains("maternion/MiniCPM5-15B-A2.5B-GGUF"))
+        assertTrue(repos.contains("unsloth/Qwen4-35B-A3B-GGUF"))
+        val qwen4 = DeviceProfiles.XIAOMI_14T_PRO_MODELS.first { it.id == "qwen4-35b-a3b" }
+        assertEquals(1, qwen4.extraHfFilenames.size)
+    }
 }

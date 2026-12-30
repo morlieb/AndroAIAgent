@@ -17,7 +17,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -99,21 +101,25 @@ fun ChatTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val temp = state.telemetry.temperatureC
-            val engineLabel = when {
-                state.loadedModel != null -> state.loadedModel.displayName
-                state.settings.engineMode == EngineMode.DEMO_MOCK -> "Demo-Modus"
-                state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API -> "Externe API"
-                else -> "Kein Modell"
+            val engineLabel = when (state.settings.engineMode) {
+                EngineMode.EXTERNAL_OPENAI_API -> {
+                    val hostTag = if (state.settings.baseUrl.contains("openrouter.ai", true)) "OpenRouter" else "Cloud API"
+                    val modelTag = state.settings.modelOverride.substringAfter('/').ifBlank { "Externe API" }
+                    "$hostTag · $modelTag"
+                }
+                EngineMode.DEMO_MOCK -> "Demo-Modus"
+                EngineMode.EMBEDDED_NATIVE -> state.loadedModel?.displayName ?: "Kein Modell"
             }
+            val engineActive = state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API || state.loadedModel != null
             GlowingStatusPill(
                 text = engineLabel,
-                color = if (state.loadedModel != null) AmoledColors.Emerald else AmoledColors.Amber,
+                color = if (engineActive) AmoledColors.Emerald else AmoledColors.Amber,
                 pulse = state.isBusy
             )
             if (state.detectedSoc.isNotBlank()) {
                 StatusBadge(state.detectedSoc, AmoledColors.Cyan)
             }
-            if (state.loadedModel != null && state.loadedModel.doryMaxLoops > 1) {
+            if (state.settings.engineMode == EngineMode.EMBEDDED_NATIVE && state.loadedModel != null && state.loadedModel.doryMaxLoops > 1) {
                 StatusBadge("Dory k=${state.loadedModel.doryLoops}/${state.loadedModel.doryMaxLoops}", AmoledColors.Violet)
             }
             if (state.lastDecodeTps > 0.0) {
@@ -166,11 +172,11 @@ fun ChatTab(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             QuickChip("Briefing", Icons.Default.WbSunny) { vm.runDailyBriefing() }
-            QuickChip("Abgleich", Icons.Default.CompareArrows) { vm.runReconcile() }
+            QuickChip("Abgleich", Icons.AutoMirrored.Filled.CompareArrows) { vm.runReconcile() }
             QuickChip("Tag planen", Icons.Default.AutoFixHigh) { vm.runAutoPlanDay() }
             QuickChip("10m Timer", Icons.Default.Timer) { vm.addTimer(10, "Timer") }
             if (state.canUndo) {
-                QuickChip("Undo", Icons.Default.Undo) { vm.undoLast() }
+                QuickChip("Undo", Icons.AutoMirrored.Filled.Undo) { vm.undoLast() }
             }
             if (state.messages.isNotEmpty()) {
                 QuickChip("Leeren", Icons.Default.DeleteSweep) { vm.clearChat() }

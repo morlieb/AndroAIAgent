@@ -102,7 +102,7 @@ class ModelDownloadManager(
                     return@withContext downloadGguf(repoId, filename, displayName, hfToken, expectedSizeBytes, onProgressNotify)
                 }
                 if (status !in setOf(200, 206)) {
-                    val hint = if (status == 401 || status == 403) " (HF Token erforderlich / required)" else ""
+                    val hint = if (status == 401 || status == 403) " (HF Token erforderlich oder Repo-Pfad ungültig)" else ""
                     error("Download HTTP $status$hint")
                 }
 
