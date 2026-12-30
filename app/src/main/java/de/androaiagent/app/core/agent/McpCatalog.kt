@@ -88,6 +88,39 @@ class SessionMountState(
         }
     }
 
+    fun close(categoryId: String, lang: String): MountResult {
+        val normalized = categoryId.trim().lowercase()
+        if (normalized == "all") {
+            val closed = mountedTtl.keys.toList()
+            mountedTtl.clear()
+            return MountResult(
+                ok = true,
+                categoryId = "all",
+                message = if (closed.isEmpty()) {
+                    if (lang == "en") "No categories were open." else "Keine Kategorien waren geöffnet."
+                } else {
+                    if (lang == "en") "Closed all categories (${closed.joinToString(", ")})."
+                    else "Alle Kategorien geschlossen (${closed.joinToString(", ")})."
+                }
+            )
+        }
+        if (normalized !in mountedTtl) {
+            return MountResult(
+                ok = false,
+                categoryId = normalized,
+                message = if (lang == "en") "Category '$normalized' is not currently open."
+                else "Kategorie '$normalized' ist aktuell nicht geöffnet."
+            )
+        }
+        mountedTtl.remove(normalized)
+        return MountResult(
+            ok = true,
+            categoryId = normalized,
+            message = if (lang == "en") "Closed category '$normalized'."
+            else "Kategorie '$normalized' geschlossen."
+        )
+    }
+
     fun open(
         categoryId: String,
         catalog: McpCatalog,
@@ -127,13 +160,14 @@ class SessionMountState(
             )
         }
 
+        val toolList = desc.toolNames.joinToString(", ")
         if (desc.id in mountedTtl) {
             touch(desc.id, pinned)
             return MountResult(
                 ok = true,
                 categoryId = desc.id,
-                message = if (lang == "en") "Category '${desc.id}' is already mounted (${desc.toolCount} tools)."
-                else "Kategorie '${desc.id}' ist bereits aufgeklappt (${desc.toolCount} Tools)."
+                message = if (lang == "en") "Category '${desc.id}' is already mounted (${desc.toolCount} tools: $toolList)."
+                else "Kategorie '${desc.id}' ist bereits aufgeklappt (${desc.toolCount} Tools: $toolList)."
             )
         }
 
@@ -157,10 +191,10 @@ class SessionMountState(
             categoryId = desc.id,
             evicted = evicted,
             message = if (lang == "en") {
-                "Expanded '${desc.id}' (${desc.toolCount} tools) for the next turn." +
+                "Expanded '${desc.id}' (${desc.toolCount} tools: $toolList) for the next turn." +
                     (evicted?.let { " Collapsed '$it'." } ?: "")
             } else {
-                "Kategorie '${desc.id}' (${desc.toolCount} Tools) für den nächsten Schritt aufgeklappt." +
+                "Kategorie '${desc.id}' (${desc.toolCount} Tools: $toolList) für den nächsten Schritt aufgeklappt." +
                     (evicted?.let { " '$it' wieder eingeklappt." } ?: "")
             }
         )
@@ -177,6 +211,7 @@ class SessionMountState(
 class McpCatalog(private val registry: ToolRegistry) {
     companion object {
         const val META_OPEN = "mcp_open"
+        const val META_CLOSE = "mcp_close"
         const val META_SEARCH = "mcp_search"
         const val FULL_MCP_JSON_CHARS_PER_TOOL = 450.0
         const val CHARS_PER_TOKEN = 3.5
@@ -282,9 +317,9 @@ class McpCatalog(private val registry: ToolRegistry) {
             "• ${d.id}(${d.toolCount})$ext$stateTag: ${d.summary(lang)}"
         }
         val header = if (lang == "en") {
-            "MCP CATALOG (folded — call '$META_OPEN' with category to unlock tools):"
+            "MCP CATALOG ('$META_OPEN'/'$META_CLOSE'):"
         } else {
-            "MCP-KATALOG (eingeklappt — nutze '$META_OPEN' mit category zum Aufklappen):"
+            "MCP-KATALOG ('$META_OPEN'/'$META_CLOSE'):"
         }
         return "$header\n$lines"
     }
@@ -362,6 +397,20 @@ class McpCatalog(private val registry: ToolRegistry) {
         ),
         keywordsDe = listOf("mcp", "kategorie", "aufklappen"),
         keywordsEn = listOf("mcp", "category", "expand", "open"),
+        handler = { _, _ -> ToolResult(true, "meta") }
+    )
+
+    fun closeMetaTool(mountedIds: List<String>, lang: String): ToolSpec = ToolSpec(
+        name = META_CLOSE,
+        category = "_meta",
+        permission = PermissionLevel.READ_ONLY,
+        descriptionDe = "Schließt eine geöffnete MCP-Kategorie oder 'all'.",
+        descriptionEn = "Closes an open MCP category or 'all'.",
+        params = listOf(
+            ToolParam("category", "string", required = true, maxLength = 40, enumValues = mountedIds + "all")
+        ),
+        keywordsDe = listOf("mcp", "kategorie", "schließen"),
+        keywordsEn = listOf("mcp", "category", "close", "collapse"),
         handler = { _, _ -> ToolResult(true, "meta") }
     )
 

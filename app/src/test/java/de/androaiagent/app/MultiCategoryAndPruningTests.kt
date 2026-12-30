@@ -336,4 +336,106 @@ class MultiCategoryAndPruningTests {
         assertFalse("Blocked 'notes' must be dropped from mcp_open enum on turn 4: ${openEnumsPerTurn[3]}", "notes" in openEnumsPerTurn[3])
         assertFalse("After 2 loop breaks, mcp_open must be completely suspended on turn 5", hasMetaOpenPerTurn[4])
     }
+
+    @Test
+    fun testMcpCloseAndSequentialAllCategoriesBrowsing() = runBlocking {
+        val reg = sampleRegistry()
+        val hasMetaClosePerTurn = mutableListOf<Boolean>()
+        val closeEnumPerTurn = mutableListOf<List<String>>()
+        val capturedPrompts = mutableListOf<String>()
+        val seenObservations = mutableListOf<String>()
+
+        val replies = ArrayDeque(listOf(
+            // Step 1: open notifications (0 mounted -> mcp_close must NOT be offered yet)
+            """{"action":"${McpCatalog.META_OPEN}","category":"notifications"}""",
+            // Step 2: open calendar (notifications mounted -> mcp_close MUST be offered)
+            """{"action":"${McpCatalog.META_OPEN}","category":"calendar"}""",
+            // Step 3: open documents (evicts notifications, keeps calendar)
+            """{"action":"${McpCatalog.META_OPEN}","category":"documents"}""",
+            // Step 4: open notes
+            """{"action":"${McpCatalog.META_OPEN}","category":"notes"}""",
+            // Step 5: open timer
+            """{"action":"${McpCatalog.META_OPEN}","category":"timer"}""",
+            // Step 6: open utils
+            """{"action":"${McpCatalog.META_OPEN}","category":"utils"}""",
+            // Step 7: close all categories
+            """{"action":"${McpCatalog.META_CLOSE}","category":"all"}""",
+            // Step 8: re-open notifications after close(all) must SUCCEED cleanly!
+            """{"action":"${McpCatalog.META_OPEN}","category":"notifications"}""",
+            // Step 9: finish
+            """{"action":"final_answer","message":"Alle Kategorien durchlaufen."}"""
+        ))
+
+        val fakeClient = object : LlmClient {
+            override suspend fun listModels() = listOf("fake")
+            override suspend fun chatCompletion(
+                messages: List<Pair<String, String>>,
+                model: String?,
+                maxTokens: Int,
+                temperature: Double,
+                stop: List<String>,
+                responseFormat: JSONObject?,
+                enableThinking: Boolean,
+                stream: Boolean,
+                onToken: ((String) -> Unit)?,
+                onRetry: ((String, Int, Int) -> Unit)?
+            ): CompletionResult {
+                capturedPrompts.add(messages.joinToString("\n") { it.second })
+                messages.lastOrNull { it.second.startsWith("[OBSERVATION:") }?.let { seenObservations.add(it.second) }
+
+                val oneOf = responseFormat?.optJSONObject("json_schema")?.optJSONObject("schema")?.optJSONArray("oneOf")
+                var foundClose = false
+                val closeVals = mutableListOf<String>()
+                if (oneOf != null) {
+                    for (i in 0 until oneOf.length()) {
+                        val v = oneOf.getJSONObject(i)
+                        val act = v.optJSONObject("properties")?.optJSONObject("action")?.optString("const")
+                        if (act == McpCatalog.META_CLOSE) {
+                            foundClose = true
+                            val arr = v.optJSONObject("properties")?.optJSONObject("category")?.optJSONArray("enum")
+                            if (arr != null) for (j in 0 until arr.length()) closeVals.add(arr.getString(j))
+                        }
+                    }
+                }
+                hasMetaClosePerTurn.add(foundClose)
+                closeEnumPerTurn.add(closeVals)
+                return CompletionResult(
+                    content = replies.removeFirst(),
+                    finishReason = "stop",
+                    model = "fake",
+                    tokensPerSec = 25.0,
+                    elapsedMs = 15L
+                )
+            }
+        }
+
+        val engine = AgentEngine(
+            registry = reg,
+            policy = PolicyEngine(),
+            settingsProvider = {
+                AgentSettings(
+                    progressiveMcpEnabled = true,
+                    ephemeralMcpPruning = true,
+                    fastPathEnabled = false,
+                    thermalPacingEnabled = false,
+                    maxSteps = 20
+                )
+            },
+            llmClientProvider = { fakeClient },
+            telemetryProvider = { DeviceTelemetry(batteryPercent = 80, isCharging = true, temperatureC = 30.0) },
+            hooks = noOpHooks()
+        )
+
+        val res = engine.runTurn("Zeige mir bitte der Reihe nach die Werkzeuge", forceSlm = true)
+        assertEquals("Alle Kategorien durchlaufen.", res.reply)
+        assertFalse("mcp_close must NOT be offered when 0 categories are mounted", hasMetaClosePerTurn[0])
+        assertTrue("mcp_close MUST be offered once a category is mounted", hasMetaClosePerTurn[1])
+        assertTrue("mcp_close enum must include 'all'", "all" in closeEnumPerTurn[1])
+        assertTrue("mcp_open observation must list tool names", seenObservations.any { it.contains("list_notifications") })
+        assertTrue("Checkpoint facts must retain opened MCP tool summary after pruning", capturedPrompts[6].contains("mcp:notifications="))
+        assertTrue("mcp_close(all) must succeed", seenObservations.any { it.startsWith("[OBSERVATION:${McpCatalog.META_CLOSE}:ok=true]") })
+        assertTrue("System prompt after mcp_close(all) must state [none]", capturedPrompts[7].contains("[none]"))
+        assertTrue("Re-opening notifications after close(all) must succeed", seenObservations.last().startsWith("[OBSERVATION:${McpCatalog.META_OPEN}:ok=true]"))
+        assertFalse("Must never trigger loop_breaker during clean sequential browse", res.trace.any { it.kind == "loop_breaker" })
+    }
 }

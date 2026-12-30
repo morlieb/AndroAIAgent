@@ -13,8 +13,8 @@ android {
         applicationId = "de.androaiagent.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 14
-        versionName = "3.2.0"
+        versionCode = 15
+        versionName = "3.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

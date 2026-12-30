@@ -60,7 +60,10 @@ fun ChatTab(
     vm: MainViewModel,
     onVoiceInput: () -> Unit,
     onOpenModels: () -> Unit = {},
-    onOpenDrawer: () -> Unit = {}
+    onOpenDrawer: () -> Unit = {},
+    controlsExpanded: Boolean = false,
+    onToggleControls: () -> Unit = {},
+    onOpenMcpSettings: () -> Unit = {}
 ) {
     var input by remember { mutableStateOf("") }
     var showTurnConfig by remember { mutableStateOf(false) }
@@ -70,6 +73,22 @@ fun ChatTab(
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val imeBottom = WindowInsets.ime.getBottom(density)
+
+    val ctx = state.contextUsage
+    val ctxColor = when {
+        ctx.percent >= 85 -> AmoledColors.Crimson
+        ctx.percent >= 65 -> AmoledColors.Amber
+        else -> AmoledColors.Cyan
+    }
+    val activeTier = state.settings.resolvedApprovalTier()
+    val tierColor = when (activeTier) {
+        ApprovalTier.STRICT -> AmoledColors.Cyan
+        ApprovalTier.PRODUCTIVITY -> AmoledColors.Emerald
+        ApprovalTier.DEVICE -> AmoledColors.Indigo
+        ApprovalTier.FULL -> AmoledColors.Amber
+        ApprovalTier.UNRESTRICTED -> AmoledColors.Crimson
+    }
+    val activeSessionTitle = state.chatSessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "Hauptchat"
 
     LaunchedEffect(state.messages.size, state.streamingText.length, state.isBusy, imeBottom, state.activeSessionId) {
         val total = state.messages.size + (if (state.isBusy) 1 else 0)
@@ -81,76 +100,428 @@ fun ChatTab(
             .fillMaxSize()
             .background(AmoledColors.Background)
     ) {
-        // Compact Hermes-style multi-chat session strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Ultra-slim single-line bar: active chat (left) + Options & Telemetry toggle (right)
+        Surface(
+            color = AmoledColors.Surface.copy(alpha = 0.72f),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Surface(
-                onClick = onOpenDrawer,
-                shape = RoundedCornerShape(999.dp),
-                color = AmoledColors.Surface,
-                border = BorderStroke(0.75.dp, AmoledColors.BorderGlow)
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Default.Forum, contentDescription = "Alle Chats", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
-                    Text("${state.chatSessions.size.coerceAtLeast(1)}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AmoledColors.Cyan)
-                }
-            }
-            state.chatSessions.take(8).forEach { s ->
-                val active = s.id == state.activeSessionId
-                Surface(
-                    onClick = { vm.selectChatSession(s.id) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (active) Color(0xFF0F2B4D) else AmoledColors.Surface,
-                    border = BorderStroke(
-                        width = if (active) 1.dp else 0.75.dp,
-                        color = if (active) AmoledColors.Cyan.copy(alpha = 0.7f) else AmoledColors.Border
-                    )
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onOpenDrawer)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Default.Forum, contentDescription = "Alle Chats", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
+                        Text(
+                            activeSessionTitle.take(22),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AmoledColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (state.chatSessions.size > 1) {
+                            Text(
+                                "(${state.chatSessions.size})",
+                                fontSize = 10.5.sp,
+                                color = AmoledColors.TextMuted
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onToggleControls)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (s.pinned) {
-                            Icon(Icons.Default.PushPin, contentDescription = null, tint = AmoledColors.Amber, modifier = Modifier.size(11.dp))
+                        val compactMeta = if (state.isBusy && ctx.currentStep > 0) {
+                            "Turn ${ctx.currentStep}/${ctx.maxSteps} · ${ctx.percent}%"
+                        } else {
+                            "CTX ${ctx.percent}% · S${activeTier.level}"
                         }
                         Text(
-                            s.title.take(20),
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) AmoledColors.TextPrimary else AmoledColors.TextMuted,
+                            compactMeta,
+                            fontSize = 10.5.sp,
+                            color = if (state.isBusy) AmoledColors.Cyan else AmoledColors.TextMuted,
                             maxLines = 1
+                        )
+                        Text(
+                            "· Optionen",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (controlsExpanded) AmoledColors.Cyan else AmoledColors.TextSecondary
+                        )
+                        Icon(
+                            if (controlsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (controlsExpanded) "Einklappen" else "Aufklappen",
+                            tint = if (controlsExpanded) AmoledColors.Cyan else AmoledColors.TextMuted,
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
-            }
-            Surface(
-                onClick = { vm.createNewChat() },
-                shape = RoundedCornerShape(999.dp),
-                color = AmoledColors.Cyan.copy(alpha = 0.14f),
-                border = BorderStroke(0.75.dp, AmoledColors.Cyan.copy(alpha = 0.55f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Neuer Chat", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
-                    Text("Neu", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AmoledColors.Cyan)
+                if (state.isBusy && !controlsExpanded) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = AmoledColors.Cyan,
+                        trackColor = Color.Transparent
+                    )
+                } else {
+                    HorizontalDivider(thickness = 0.5.dp, color = AmoledColors.Border.copy(alpha = 0.7f))
                 }
             }
         }
-        // Shared UNTRUSTED_DATA banner
+
+        // Collapsible Options & Telemetry Panel (collapsed by default for a clean chat viewport)
+        AnimatedVisibility(visible = controlsExpanded) {
+            Surface(
+                color = AmoledColors.Surface,
+                border = BorderStroke(0.5.dp, AmoledColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // 1. Multi-chat session strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onOpenDrawer,
+                            shape = RoundedCornerShape(999.dp),
+                            color = AmoledColors.SurfaceElevated,
+                            border = BorderStroke(0.75.dp, AmoledColors.BorderGlow)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Forum, contentDescription = "Alle Chats", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
+                                Text("${state.chatSessions.size.coerceAtLeast(1)}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AmoledColors.Cyan)
+                            }
+                        }
+                        state.chatSessions.take(8).forEach { s ->
+                            val active = s.id == state.activeSessionId
+                            Surface(
+                                onClick = { vm.selectChatSession(s.id) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) Color(0xFF0F2B4D) else AmoledColors.SurfaceElevated,
+                                border = BorderStroke(
+                                    width = if (active) 1.dp else 0.75.dp,
+                                    color = if (active) AmoledColors.Cyan.copy(alpha = 0.7f) else AmoledColors.Border
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (s.pinned) {
+                                        Icon(Icons.Default.PushPin, contentDescription = null, tint = AmoledColors.Amber, modifier = Modifier.size(11.dp))
+                                    }
+                                    Text(
+                                        s.title.take(20),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) AmoledColors.TextPrimary else AmoledColors.TextMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = { vm.createNewChat() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = AmoledColors.Cyan.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, AmoledColors.Cyan.copy(alpha = 0.55f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Neuer Chat", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
+                                Text("Neu", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AmoledColors.Cyan)
+                            }
+                        }
+                    }
+
+                    // 2. Telemetry & Control pills row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val temp = state.telemetry.temperatureC
+                        val engineLabel = when (state.settings.engineMode) {
+                            EngineMode.EXTERNAL_OPENAI_API -> {
+                                val hostTag = if (state.settings.baseUrl.contains("openrouter.ai", true)) "OpenRouter" else "Cloud API"
+                                val modelTag = state.settings.modelOverride.substringAfter('/').ifBlank { "Externe API" }
+                                "$hostTag · $modelTag"
+                            }
+                            EngineMode.DEMO_MOCK -> "Demo-Modus"
+                            EngineMode.EMBEDDED_NATIVE -> state.loadedModel?.displayName ?: "Kein Modell"
+                        }
+                        val engineActive = state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API || state.loadedModel != null
+                        GlowingStatusPill(
+                            text = engineLabel,
+                            color = if (engineActive) AmoledColors.Emerald else AmoledColors.Amber,
+                            pulse = state.isBusy
+                        )
+                        Box(modifier = Modifier.clickable {
+                            showTurnConfig = !showTurnConfig
+                            if (showTurnConfig) showTierConfig = false
+                        }) {
+                            StatusBadge(
+                                if (state.isBusy && ctx.currentStep > 0) "Turn ${ctx.currentStep}/${ctx.maxSteps} ▾"
+                                else "Max ${state.settings.maxSteps} Turns ▾",
+                                AmoledColors.Violet
+                            )
+                        }
+                        Box(modifier = Modifier.clickable {
+                            showTierConfig = !showTierConfig
+                            if (showTierConfig) showTurnConfig = false
+                        }) {
+                            StatusBadge("${activeTier.shortDe} ▾", tierColor)
+                        }
+                        if (state.settings.progressiveMcpEnabled && state.mcpStats.savingsPercent > 0) {
+                            Box(modifier = Modifier.clickable(onClick = onOpenMcpSettings)) {
+                                StatusBadge("MCP −${state.mcpStats.savingsPercent}%", AmoledColors.Indigo)
+                            }
+                        }
+                        GlowingStatusPill(
+                            text = if (state.auditChainOk) "SECURE" else "TAMPER!",
+                            color = if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson
+                        )
+                        StatusBadge(
+                            "CTX ${ctx.percent}% · ${formatTok(ctx.usedTokens)}/${formatTok(ctx.maxTokens)}",
+                            ctxColor
+                        )
+                        if (state.detectedSoc.isNotBlank()) {
+                            StatusBadge(state.detectedSoc, AmoledColors.Cyan)
+                        }
+                        if (state.settings.engineMode == EngineMode.EMBEDDED_NATIVE && state.loadedModel != null && state.loadedModel.doryMaxLoops > 1) {
+                            StatusBadge("Dory k=${state.loadedModel.doryLoops}/${state.loadedModel.doryMaxLoops}", AmoledColors.Violet)
+                        }
+                        if (state.lastDecodeTps > 0.0) {
+                            StatusBadge("${String.format("%.1f", state.lastDecodeTps)} tok/s", AmoledColors.Emerald)
+                        }
+                        if (state.lastEffBwGbS > 0.1) {
+                            StatusBadge("${String.format("%.1f", state.lastEffBwGbS)} GB/s", AmoledColors.Indigo)
+                        }
+                        if (!temp.isNaN() && temp > 0.0) {
+                            StatusBadge(
+                                "${String.format("%.1f", temp)}°C",
+                                if (temp >= 41.0) AmoledColors.Crimson else AmoledColors.TextMuted
+                            )
+                        }
+                    }
+
+                    // 3. Inline Turn Limit Configurator (1..200)
+                    AnimatedVisibility(visible = showTurnConfig) {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.SurfaceElevated),
+                            border = BorderStroke(1.dp, AmoledColors.BorderGlow),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Agent-Turns anpassen (1–200)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
+                                    StatusBadge("${state.settings.maxSteps} Turns", AmoledColors.Violet)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(10, 25, 50, 100, 200).forEach { n ->
+                                        FilterChip(
+                                            selected = state.settings.maxSteps == n,
+                                            onClick = {
+                                                customTurnsInput = n.toString()
+                                                vm.setMaxSteps(n)
+                                            },
+                                            label = { Text("$n", fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Slider(
+                                    value = state.settings.maxSteps.toFloat().coerceIn(1f, 200f),
+                                    onValueChange = {
+                                        val v = it.toInt().coerceIn(1, 200)
+                                        customTurnsInput = v.toString()
+                                        vm.updateSettings { s -> s.copy(maxSteps = v) }
+                                    },
+                                    onValueChangeFinished = {
+                                        val v = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
+                                        vm.setMaxSteps(v)
+                                    },
+                                    valueRange = 1f..200f
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = customTurnsInput,
+                                        onValueChange = { raw -> customTurnsInput = raw.filter { it.isDigit() }.take(3) },
+                                        label = { Text("Exakte Anzahl") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val parsed = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
+                                            val clamped = parsed.coerceIn(1, 200)
+                                            customTurnsInput = clamped.toString()
+                                            vm.setMaxSteps(clamped)
+                                            showTurnConfig = false
+                                        },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) { Text("OK") }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Inline Approval Tier Configurator (Stufe 0–4)
+                    AnimatedVisibility(visible = showTierConfig) {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.SurfaceElevated),
+                            border = BorderStroke(1.dp, tierColor.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Freigabestufe wählen (0–4)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
+                                    StatusBadge(activeTier.shortDe, tierColor)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ApprovalTier.entries.forEach { t ->
+                                        FilterChip(
+                                            selected = activeTier == t,
+                                            onClick = {
+                                                vm.setApprovalTier(t)
+                                                showTierConfig = false
+                                            },
+                                            label = { Text(t.shortDe, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    activeTier.descDe,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (activeTier == ApprovalTier.UNRESTRICTED) AmoledColors.Crimson else AmoledColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    // 5. Context Utilization Bar + mid-run turn extension chips
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { (ctx.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = ctxColor,
+                            trackColor = AmoledColors.SurfaceElevated
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val srcTag = if (ctx.isExactFromApi) "API" else "est."
+                            val compTag = if (ctx.compactedCount > 0) " · ${ctx.compactedCount}× komp." else ""
+                            Text(
+                                "Kontext: ${formatTok(ctx.usedTokens)} / ${formatTok(ctx.maxTokens)} (${ctx.percent}%) · $srcTag$compTag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ctxColor
+                            )
+                            if (state.isBusy) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(modifier = Modifier.clickable { vm.extendActiveTurns(10) }) {
+                                        StatusBadge("+10", AmoledColors.Emerald)
+                                    }
+                                    Box(modifier = Modifier.clickable { vm.extendActiveTurns(25) }) {
+                                        StatusBadge("+25", AmoledColors.Cyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. Quick-action chips
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QuickChip("Briefing", Icons.Default.WbSunny) { vm.runDailyBriefing() }
+                        QuickChip("Abgleich", Icons.AutoMirrored.Filled.CompareArrows) { vm.runReconcile() }
+                        QuickChip("Tag planen", Icons.Default.AutoFixHigh) { vm.runAutoPlanDay() }
+                        QuickChip("10m Timer", Icons.Default.Timer) { vm.addTimer(10, "Timer") }
+                        if (state.canUndo) {
+                            QuickChip("Undo", Icons.AutoMirrored.Filled.Undo) { vm.undoLast() }
+                        }
+                        if (state.messages.isNotEmpty()) {
+                            QuickChip("Leeren", Icons.Default.DeleteSweep) { vm.clearChat() }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Contextual urgent banners (only shown when actually present)
         AnimatedVisibility(visible = !state.pendingSharedContext.isNullOrBlank()) {
             GlassSurfaceCard(
                 accent = AmoledColors.Amber,
@@ -179,254 +550,7 @@ fun ChatTab(
             }
         }
 
-        // Compact live status / telemetry ribbon
-        val ctx = state.contextUsage
-        val ctxColor = when {
-            ctx.percent >= 85 -> AmoledColors.Crimson
-            ctx.percent >= 65 -> AmoledColors.Amber
-            else -> AmoledColors.Cyan
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val temp = state.telemetry.temperatureC
-            val engineLabel = when (state.settings.engineMode) {
-                EngineMode.EXTERNAL_OPENAI_API -> {
-                    val hostTag = if (state.settings.baseUrl.contains("openrouter.ai", true)) "OpenRouter" else "Cloud API"
-                    val modelTag = state.settings.modelOverride.substringAfter('/').ifBlank { "Externe API" }
-                    "$hostTag · $modelTag"
-                }
-                EngineMode.DEMO_MOCK -> "Demo-Modus"
-                EngineMode.EMBEDDED_NATIVE -> state.loadedModel?.displayName ?: "Kein Modell"
-            }
-            val engineActive = state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API || state.loadedModel != null
-            GlowingStatusPill(
-                text = engineLabel,
-                color = if (engineActive) AmoledColors.Emerald else AmoledColors.Amber,
-                pulse = state.isBusy
-            )
-            // Clickable Turn Limit badge
-            Box(modifier = Modifier.clickable {
-                showTurnConfig = !showTurnConfig
-                if (showTurnConfig) showTierConfig = false
-            }) {
-                StatusBadge(
-                    if (state.isBusy && ctx.currentStep > 0) "Turn ${ctx.currentStep}/${ctx.maxSteps} ▾"
-                    else "Max ${state.settings.maxSteps} Turns ▾",
-                    AmoledColors.Violet
-                )
-            }
-            // Clickable Approval Tier badge (Freigabestufe 0–4)
-            val activeTier = state.settings.resolvedApprovalTier()
-            val tierBadgeColor = when (activeTier) {
-                ApprovalTier.STRICT -> AmoledColors.Cyan
-                ApprovalTier.PRODUCTIVITY -> AmoledColors.Emerald
-                ApprovalTier.DEVICE -> AmoledColors.Indigo
-                ApprovalTier.FULL -> AmoledColors.Amber
-                ApprovalTier.UNRESTRICTED -> AmoledColors.Crimson
-            }
-            Box(modifier = Modifier.clickable {
-                showTierConfig = !showTierConfig
-                if (showTierConfig) showTurnConfig = false
-            }) {
-                StatusBadge("${activeTier.shortDe} ▾", tierBadgeColor)
-            }
-            // Context window utilization badge
-            StatusBadge(
-                "CTX ${ctx.percent}% · ${formatTok(ctx.usedTokens)}/${formatTok(ctx.maxTokens)}",
-                ctxColor
-            )
-            if (state.detectedSoc.isNotBlank()) {
-                StatusBadge(state.detectedSoc, AmoledColors.Cyan)
-            }
-            if (state.settings.engineMode == EngineMode.EMBEDDED_NATIVE && state.loadedModel != null && state.loadedModel.doryMaxLoops > 1) {
-                StatusBadge("Dory k=${state.loadedModel.doryLoops}/${state.loadedModel.doryMaxLoops}", AmoledColors.Violet)
-            }
-            if (state.lastDecodeTps > 0.0) {
-                StatusBadge("${String.format("%.1f", state.lastDecodeTps)} tok/s", AmoledColors.Emerald)
-            }
-            if (state.lastEffBwGbS > 0.1) {
-                StatusBadge("${String.format("%.1f", state.lastEffBwGbS)} GB/s", AmoledColors.Indigo)
-            }
-            if (!temp.isNaN() && temp > 0.0) {
-                StatusBadge(
-                    "${String.format("%.1f", temp)}°C",
-                    if (temp >= 41.0) AmoledColors.Crimson else AmoledColors.TextMuted
-                )
-            }
-        }
-
-        // Compact Context Utilization Bar + mid-run turn extension chips
-        AnimatedVisibility(visible = ctx.usedTokens > 0 || state.isBusy) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                LinearProgressIndicator(
-                    progress = { (ctx.percent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = ctxColor,
-                    trackColor = AmoledColors.SurfaceElevated
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val srcTag = if (ctx.isExactFromApi) "API" else "est."
-                    val compTag = if (ctx.compactedCount > 0) " · ${ctx.compactedCount}× komp." else ""
-                    Text(
-                        "Kontext: ${formatTok(ctx.usedTokens)} / ${formatTok(ctx.maxTokens)} (${ctx.percent}%) · $srcTag$compTag",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ctxColor
-                    )
-                    if (state.isBusy) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(modifier = Modifier.clickable { vm.extendActiveTurns(10) }) {
-                                StatusBadge("+10", AmoledColors.Emerald)
-                            }
-                            Box(modifier = Modifier.clickable { vm.extendActiveTurns(25) }) {
-                                StatusBadge("+25", AmoledColors.Cyan)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Expandable Turn Limit Configurator (1..200)
-        AnimatedVisibility(visible = showTurnConfig) {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
-                border = BorderStroke(1.dp, AmoledColors.BorderGlow),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Agent-Turns anpassen (1–200)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
-                        StatusBadge("${state.settings.maxSteps} Turns", AmoledColors.Violet)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(10, 25, 50, 100, 200).forEach { n ->
-                            FilterChip(
-                                selected = state.settings.maxSteps == n,
-                                onClick = {
-                                    customTurnsInput = n.toString()
-                                    vm.setMaxSteps(n)
-                                },
-                                label = { Text("$n", fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                    Slider(
-                        value = state.settings.maxSteps.toFloat().coerceIn(1f, 200f),
-                        onValueChange = {
-                            val v = it.toInt().coerceIn(1, 200)
-                            customTurnsInput = v.toString()
-                            vm.updateSettings { s -> s.copy(maxSteps = v) }
-                        },
-                        onValueChangeFinished = {
-                            val v = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
-                            vm.setMaxSteps(v)
-                        },
-                        valueRange = 1f..200f
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = customTurnsInput,
-                            onValueChange = { raw -> customTurnsInput = raw.filter { it.isDigit() }.take(3) },
-                            label = { Text("Exakte Anzahl") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val parsed = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
-                                val clamped = parsed.coerceIn(1, 200)
-                                customTurnsInput = clamped.toString()
-                                vm.setMaxSteps(clamped)
-                                showTurnConfig = false
-                            },
-                            shape = RoundedCornerShape(12.dp)
-                        ) { Text("OK") }
-                    }
-                }
-            }
-        }
-
-        // Expandable Approval Tier Configurator (Stufe 0–4)
-        AnimatedVisibility(visible = showTierConfig) {
-            val activeTier = state.settings.resolvedApprovalTier()
-            val tierColor = when (activeTier) {
-                ApprovalTier.STRICT -> AmoledColors.Cyan
-                ApprovalTier.PRODUCTIVITY -> AmoledColors.Emerald
-                ApprovalTier.DEVICE -> AmoledColors.Indigo
-                ApprovalTier.FULL -> AmoledColors.Amber
-                ApprovalTier.UNRESTRICTED -> AmoledColors.Crimson
-            }
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
-                border = BorderStroke(1.dp, tierColor.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Freigabestufe wählen (0–4)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
-                        StatusBadge(activeTier.shortDe, tierColor)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ApprovalTier.entries.forEach { t ->
-                            FilterChip(
-                                selected = activeTier == t,
-                                onClick = {
-                                    vm.setApprovalTier(t)
-                                    showTierConfig = false
-                                },
-                                label = { Text(t.shortDe, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                    Text(
-                        activeTier.descDe,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (activeTier == ApprovalTier.UNRESTRICTED) AmoledColors.Crimson else AmoledColors.TextSecondary
-                    )
-                }
-            }
-        }
-
-        // Active tasks / timers mini bar
+        // Active tasks / timers mini bar (only shown when active timer or paused task exists)
         val activeTimers = state.timers.filter { it.status == "active" }
         val activeTask = state.tasks.firstOrNull {
             it.status in setOf("paused", "paused_waiting_model", "waiting_approval", "paused_thermal")
@@ -436,7 +560,7 @@ fun ChatTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -462,26 +586,6 @@ fun ChatTab(
                         label = { Text("+50 Turns", fontSize = 11.sp) }
                     )
                 }
-            }
-        }
-
-        // Quick-action chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            QuickChip("Briefing", Icons.Default.WbSunny) { vm.runDailyBriefing() }
-            QuickChip("Abgleich", Icons.AutoMirrored.Filled.CompareArrows) { vm.runReconcile() }
-            QuickChip("Tag planen", Icons.Default.AutoFixHigh) { vm.runAutoPlanDay() }
-            QuickChip("10m Timer", Icons.Default.Timer) { vm.addTimer(10, "Timer") }
-            if (state.canUndo) {
-                QuickChip("Undo", Icons.AutoMirrored.Filled.Undo) { vm.undoLast() }
-            }
-            if (state.messages.isNotEmpty()) {
-                QuickChip("Leeren", Icons.Default.DeleteSweep) { vm.clearChat() }
             }
         }
 
@@ -766,6 +870,7 @@ private fun ChatBubble(
     onCopy: () -> Unit
 ) {
     val isUser = msg.role == "user"
+    var traceExpanded by remember(msg.id) { mutableStateOf(false) }
     val timeStr = runCatching {
         Instant.ofEpochMilli(msg.createdAtMs).atZone(ZoneId.systemDefault()).format(timeFmt)
     }.getOrDefault("")
@@ -796,30 +901,69 @@ private fun ChatBubble(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                if (!isUser && msg.trace.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        msg.trace.take(3).forEach { step ->
-                            StatusBadge(step.take(28), AmoledColors.Indigo)
-                        }
-                    }
-                }
                 Text(
                     text = displayText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = AmoledColors.TextPrimary
                 )
+                AnimatedVisibility(visible = !isUser && traceExpanded && msg.trace.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AmoledColors.Background.copy(alpha = 0.65f),
+                        border = BorderStroke(0.5.dp, AmoledColors.Border),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            msg.trace.forEachIndexed { idx, step ->
+                                Text(
+                                    text = "${idx + 1}. $step",
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    lineHeight = 13.5.sp,
+                                    color = AmoledColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (timeStr.isNotBlank()) {
-                        Text(timeStr, fontSize = 10.sp, color = AmoledColors.TextMuted)
-                    } else {
-                        Spacer(Modifier.width(1.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (timeStr.isNotBlank()) {
+                            Text(timeStr, fontSize = 10.sp, color = AmoledColors.TextMuted)
+                        }
+                        if (!isUser && msg.trace.isNotEmpty()) {
+                            val label = if (msg.trace.size == 1) "1 Schritt" else "${msg.trace.size} Schritte"
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { traceExpanded = !traceExpanded }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 10.sp,
+                                    color = if (traceExpanded) AmoledColors.Cyan else AmoledColors.TextMuted
+                                )
+                                Icon(
+                                    if (traceExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (traceExpanded) "Schritte einklappen" else "Schritte anzeigen",
+                                    tint = if (traceExpanded) AmoledColors.Cyan else AmoledColors.TextMuted,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                     if (!isUser) {
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

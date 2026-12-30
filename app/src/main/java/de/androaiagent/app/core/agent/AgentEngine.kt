@@ -223,31 +223,35 @@ class AgentEngine(
         mountedTools: List<ToolSpec>,
         lang: String,
         fallback: Boolean,
-        metaTools: List<ToolSpec>
+        metaTools: List<ToolSpec>,
+        mountedIds: List<String> = emptyList()
     ): String {
         val memLines = memorySnippetProvider().take(4).joinToString("\n") { "- ${it.first}: ${it.second}" }
         val memBlock = if (memLines.isNotBlank()) "\nMemory:\n$memLines" else ""
+        val openListStr = if (mountedIds.isEmpty()) "none" else mountedIds.joinToString(", ")
+        val closeHintDe = if (mountedIds.isNotEmpty()) ", '${McpCatalog.META_CLOSE}' (zum Schließen oder 'all')" else ""
+        val closeHintEn = if (mountedIds.isNotEmpty()) ", '${McpCatalog.META_CLOSE}' (to close or 'all')" else ""
         // Static prefix first (maximizes llama.cpp KV-cache reuse on Xiaomi 14T Pro CPU)
         val staticHead = if (lang == "de") {
             "Du bist ein lokaler, sicherer KI-Assistent (AndroAIAgent). Antworte auf Deutsch.\n" +
-                "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur mit nicht geöffneter category) oder 'final_answer'.\n" +
+                "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur nicht geöffnete category)$closeHintDe oder 'final_answer'.\n" +
                 "Behaupte NIEMALS, eine Aktion ausgeführt oder aktiviert zu haben, solange das Tool nicht wirklich gelaufen ist und Erfolg gemeldet hat. Nenne niemals interne Tags oder Klammer-Marker.\n" +
                 "Bei Begrüßungen oder allgemeinen Fragen ('was kannst du?') antworte direkt per 'final_answer' anhand der Kategorien unten.\n" +
                 "$mcpIndex$memBlock"
         } else {
             "You are a concise, secure local AI assistant (AndroAIAgent). Reply in English.\n" +
-                "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (only for a non-open category), or 'final_answer'.\n" +
+                "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (only non-open category)$closeHintEn, or 'final_answer'.\n" +
                 "NEVER claim you executed or activated anything unless the tool actually ran and reported success. Never mention internal tags or bracket markers.\n" +
                 "For greetings or capability questions ('how can you assist?'), reply directly with 'final_answer' using the categories below.\n" +
                 "$mcpIndex$memBlock"
         }
         val mountedBlock = if (mountedTools.isNotEmpty()) {
             val sigs = mountedTools.joinToString("\n") { "- ${it.compactSignature(lang)}" }
-            if (lang == "de") "\n\nGeöffnete Tools (direkt nutzbar):\n$sigs"
-            else "\n\nOpen tools (ready to call):\n$sigs"
+            if (lang == "de") "\n\nOffene Kategorien: [$openListStr]\nGeöffnete Tools (direkt nutzbar):\n$sigs"
+            else "\n\nOpen categories: [$openListStr]\nOpen tools (ready to call):\n$sigs"
         } else {
-            if (lang == "de") "\n\nAktuell keine Kategorie geöffnet — nutze '${McpCatalog.META_OPEN}'."
-            else "\n\nNo category open yet — call '${McpCatalog.META_OPEN}'."
+            if (lang == "de") "\n\nOffene Kategorien: [none] — nutze '${McpCatalog.META_OPEN}'."
+            else "\n\nOpen categories: [none] — call '${McpCatalog.META_OPEN}'."
         }
         val allForFallback = mountedTools + metaTools
         return if (fallback) "$staticHead$mountedBlock\n${SchemaProtocol.buildFallbackPromptInstructions(allForFallback, lang)}"
@@ -338,9 +342,12 @@ class AgentEngine(
             val a = working[i]
             val u = working[i + 1]
             val isOpenCall = a.first == "assistant" &&
-                (a.second.contains("\"${McpCatalog.META_OPEN}\"") || a.second.contains("\"${McpCatalog.META_SEARCH}\""))
+                (a.second.contains("\"${McpCatalog.META_OPEN}\"") ||
+                    a.second.contains("\"${McpCatalog.META_CLOSE}\"") ||
+                    a.second.contains("\"${McpCatalog.META_SEARCH}\""))
             val isOkObs = u.first == "user" &&
                 (u.second.startsWith("[OBSERVATION:${McpCatalog.META_OPEN}:ok=true]") ||
+                    u.second.startsWith("[OBSERVATION:${McpCatalog.META_CLOSE}:ok=true]") ||
                     u.second.startsWith("[OBSERVATION:${McpCatalog.META_SEARCH}:ok=true]"))
             if (isOpenCall && isOkObs) {
                 working.removeAt(i + 1)
@@ -627,6 +634,7 @@ class AgentEngine(
         val classicTools = if (useProgressive) emptyList() else router.select(userPrompt)
         val includeSearchMeta = useProgressive && (availableCatIds.size > 10 || availableCatIds.any { it.startsWith("mcp:") })
         val blockedMcpCats = mutableSetOf<String>()
+        val openedMcpSigs = mutableMapOf<String, String>()
         var mcpOpenBlockedCount = 0
         var mcpOpenSuspended = false
 
@@ -640,9 +648,16 @@ class AgentEngine(
                 }
                 val mountedTools = mcpCatalog.activeTools(mountedIds, disabledCats, effMaxTools)
                 val unmountedIds = availableCatIds.filter { it !in mountedIds && it !in blockedMcpCats }
-                val metaTools = if (mcpOpenSuspended) emptyList() else buildList {
-                    if (unmountedIds.isNotEmpty()) add(mcpCatalog.openMetaTool(unmountedIds, lang))
-                    if (includeSearchMeta && unmountedIds.isNotEmpty()) add(mcpCatalog.searchMetaTool())
+                val metaTools = buildList {
+                    if (!mcpOpenSuspended && unmountedIds.isNotEmpty()) {
+                        add(mcpCatalog.openMetaTool(unmountedIds, lang))
+                    }
+                    if (mountedIds.isNotEmpty()) {
+                        add(mcpCatalog.closeMetaTool(mountedIds, lang))
+                    }
+                    if (!mcpOpenSuspended && includeSearchMeta && unmountedIds.isNotEmpty()) {
+                        add(mcpCatalog.searchMetaTool())
+                    }
                 }
                 val index = mcpCatalog.buildCategoryIndex(lang, disabledCats, mountedIds.toSet())
                 mcpStatsCallback(
@@ -667,7 +682,7 @@ class AgentEngine(
         var responseFormat = if (useTagFallback) null else SchemaProtocol.buildActionResponseFormat(activeTools)
         var sysPrefix = if (useProgressive) {
             val metaOnly = activeTools.filter { it.category == "_meta" }
-            buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
+            buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly, mountState.mountedIds())
         } else {
             buildStaticSystemPrefix(activeTools, lang, useTagFallback)
         }
@@ -679,7 +694,7 @@ class AgentEngine(
             paramMap = activeTools.associate { it.name to it.paramNames() }
             responseFormat = if (useTagFallback) null else SchemaProtocol.buildActionResponseFormat(activeTools)
             val metaOnly = activeTools.filter { it.category == "_meta" }
-            sysPrefix = buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly)
+            sysPrefix = buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, useTagFallback, metaOnly, mountState.mountedIds())
         }
 
         var emptyMcpOpenCount = 0
@@ -793,7 +808,7 @@ class AgentEngine(
                         streamBuf.setLength(0)
                         sysPrefix = if (useProgressive) {
                             val metaOnly = activeTools.filter { it.category == "_meta" }
-                            buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, true, metaOnly)
+                            buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, true, metaOnly, mountState.mountedIds())
                         } else {
                             buildStaticSystemPrefix(activeTools, lang, true)
                         }
@@ -889,11 +904,11 @@ class AgentEngine(
                     }
                     val openNames = mountedTools.joinToString(", ") { it.name }.ifBlank { "-" }
                     val hint = if (mcpOpenSuspended) {
-                        if (lang == "en") "Menu switching paused after repeated loops. Call an open tool [$openNames] or reply honestly with 'final_answer'."
-                        else "Kategorie-Wechsel nach Wiederholung pausiert. Nutze ein offenes Tool [$openNames] oder antworte ehrlich per 'final_answer'."
+                        if (lang == "en") "Menu switching paused after repeated loops. Call an open tool [$openNames], use '${McpCatalog.META_CLOSE}' to close menus, or reply honestly with 'final_answer'."
+                        else "Kategorie-Wechsel nach Wiederholung pausiert. Nutze ein offenes Tool [$openNames], schließe Menüs per '${McpCatalog.META_CLOSE}' oder antworte ehrlich per 'final_answer'."
                     } else {
-                        if (lang == "en") "Already checked '$targetCat'. Open tools: [$openNames]. Call one or reply honestly with 'final_answer'."
-                        else "'$targetCat' wurde bereits geprüft. Offene Tools: [$openNames]. Nutze eines davon oder antworte ehrlich per 'final_answer'."
+                        if (lang == "en") "Already checked '$targetCat'. Open tools: [$openNames]. Call one, close with '${McpCatalog.META_CLOSE}', or reply honestly with 'final_answer'."
+                        else "'$targetCat' wurde bereits geprüft. Offene Tools: [$openNames]. Nutze eines davon, schließe per '${McpCatalog.META_CLOSE}' oder antworte ehrlich per 'final_answer'."
                     }
                     refreshTools()
                     emit(trace, "loop_breaker", hint)
@@ -910,6 +925,23 @@ class AgentEngine(
                     if (res.blockedByTaint) "MCP_TAINT_BLOCKED" else if (res.ok) "MCP_MOUNTED" else "MCP_DENIED",
                     res.ok, res.message, null
                 )
+                if (res.ok) {
+                    emptyMcpOpenCount = 0
+                    openedMcpSigs[res.categoryId] = mcpSig
+                    // Record compact tool summary in checkpoint BEFORE ephemeral pruning wipes the observation
+                    val toolSummary = mcpCatalog.descriptor(res.categoryId)?.toolNames?.joinToString(",").orEmpty()
+                    val factLine = "mcp:${res.categoryId}=$toolSummary"
+                    val factsArr = stateSummary.optJSONArray("facts") ?: JSONArray()
+                    val dedup = LinkedHashSet<String>()
+                    for (fi in 0 until factsArr.length()) {
+                        val existing = factsArr.optString(fi).trim()
+                        if (existing.isNotEmpty() && !existing.startsWith("mcp:${res.categoryId}=")) dedup.add(existing)
+                    }
+                    dedup.add(factLine)
+                    val trimmedFacts = JSONArray()
+                    dedup.toList().takeLast(14).forEach { trimmedFacts.put(it) }
+                    stateSummary.put("facts", trimmedFacts)
+                }
                 refreshTools()
                 if (settings.ephemeralMcpPruning && res.ok) {
                     val pruned = pruneEphemeralMcpPairs(working)
@@ -923,6 +955,36 @@ class AgentEngine(
                 }
                 working.add("assistant" to JSONObject().put("action", McpCatalog.META_OPEN).put("category", targetCat).toString())
                 working.add("user" to "[OBSERVATION:${McpCatalog.META_OPEN}:ok=${res.ok}]\n${res.message}")
+                continue
+            }
+            if (useProgressive && parsed.action == McpCatalog.META_CLOSE) {
+                val targetCat = parsed.args["category"]?.toString()?.trim()?.lowercase().orEmpty().ifBlank { "all" }
+                val res = mountState.close(targetCat, lang)
+                if (res.ok) {
+                    if (targetCat == "all") {
+                        seenCallsInit.removeAll(openedMcpSigs.values.toSet())
+                        openedMcpSigs.clear()
+                        blockedMcpCats.clear()
+                    } else {
+                        openedMcpSigs.remove(targetCat)?.let { seenCallsInit.remove(it) }
+                        blockedMcpCats.remove(targetCat)
+                    }
+                    mcpOpenBlockedCount = 0
+                    mcpOpenSuspended = false
+                }
+                emit(trace, "mcp", res.message)
+                hooks.logAudit(
+                    sessionId, userPrompt, lastModel, McpCatalog.META_CLOSE,
+                    JSONObject().put("category", targetCat).toString(),
+                    if (res.ok) "MCP_CLOSED" else "MCP_DENIED",
+                    res.ok, res.message, null
+                )
+                refreshTools()
+                if (settings.ephemeralMcpPruning && res.ok) {
+                    pruneEphemeralMcpPairs(working)
+                }
+                working.add("assistant" to JSONObject().put("action", McpCatalog.META_CLOSE).put("category", targetCat).toString())
+                working.add("user" to "[OBSERVATION:${McpCatalog.META_CLOSE}:ok=${res.ok}]\n${res.message}")
                 continue
             }
             if (useProgressive && parsed.action == McpCatalog.META_SEARCH) {

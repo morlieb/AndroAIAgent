@@ -156,6 +156,7 @@ class MainActivity : FragmentActivity() {
                 } else {
                     var selectedTab by remember { mutableIntStateOf(0) }
                     var systemSection by remember { mutableIntStateOf(0) }
+                    var chatControlsExpanded by remember { mutableStateOf(false) }
                     val drawerState = rememberDrawerState(DrawerValue.Closed)
                     val scope = rememberCoroutineScope()
                     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -211,7 +212,7 @@ class MainActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .statusBarsPadding()
-                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -254,9 +255,12 @@ class MainActivity : FragmentActivity() {
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                             if (selectedTab == 0) {
+                                                if (!state.auditChainOk) {
+                                                    GlowingStatusPill(text = "TAMPER!", color = AmoledColors.Crimson)
+                                                }
                                                 IconButton(
                                                     onClick = { vm.createNewChat() },
-                                                    modifier = Modifier.size(34.dp)
+                                                    modifier = Modifier.size(36.dp)
                                                 ) {
                                                     Icon(
                                                         Icons.Default.AddComment,
@@ -265,22 +269,41 @@ class MainActivity : FragmentActivity() {
                                                         modifier = Modifier.size(19.dp)
                                                     )
                                                 }
-                                            }
-                                            if (state.settings.progressiveMcpEnabled && state.mcpStats.savingsPercent > 0) {
-                                                Box(modifier = Modifier.clickable {
-                                                    selectedTab = 4
-                                                    systemSection = 4
-                                                }) {
-                                                    StatusBadge("MCP −${state.mcpStats.savingsPercent}%", AmoledColors.Indigo)
+                                                Surface(
+                                                    onClick = { chatControlsExpanded = !chatControlsExpanded },
+                                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                                    color = if (chatControlsExpanded) AmoledColors.Cyan.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent,
+                                                    border = if (chatControlsExpanded) androidx.compose.foundation.BorderStroke(0.75.dp, AmoledColors.Cyan.copy(alpha = 0.55f)) else null
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.size(36.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Tune,
+                                                            contentDescription = if (chatControlsExpanded) "Optionen einklappen" else "Optionen aufklappen",
+                                                            tint = if (chatControlsExpanded) AmoledColors.Cyan else AmoledColors.TextSecondary,
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
                                                 }
+                                            } else {
+                                                if (state.settings.progressiveMcpEnabled && state.mcpStats.savingsPercent > 0) {
+                                                    Box(modifier = Modifier.clickable {
+                                                        selectedTab = 4
+                                                        systemSection = 4
+                                                    }) {
+                                                        StatusBadge("MCP −${state.mcpStats.savingsPercent}%", AmoledColors.Indigo)
+                                                    }
+                                                }
+                                                if (state.lastDecodeTps > 0.0) {
+                                                    StatusBadge("${String.format("%.1f", state.lastDecodeTps)} t/s", AmoledColors.Cyan)
+                                                }
+                                                GlowingStatusPill(
+                                                    text = if (state.auditChainOk) "SECURE" else "TAMPER!",
+                                                    color = if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson
+                                                )
                                             }
-                                            if (state.lastDecodeTps > 0.0) {
-                                                StatusBadge("${String.format("%.1f", state.lastDecodeTps)} t/s", AmoledColors.Cyan)
-                                            }
-                                            GlowingStatusPill(
-                                                text = if (state.auditChainOk) "SECURE" else "TAMPER!",
-                                                color = if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson
-                                            )
                                         }
                                     }
                                 }
@@ -349,7 +372,13 @@ class MainActivity : FragmentActivity() {
                                         runCatching { voiceLauncher.launch(intent) }
                                     },
                                     onOpenModels = { selectedTab = 3 },
-                                    onOpenDrawer = { scope.launch { drawerState.open() } }
+                                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                                    controlsExpanded = chatControlsExpanded,
+                                    onToggleControls = { chatControlsExpanded = !chatControlsExpanded },
+                                    onOpenMcpSettings = {
+                                        selectedTab = 4
+                                        systemSection = 4
+                                    }
                                 )
                                 1 -> PlanTab(
                                     state = state,
