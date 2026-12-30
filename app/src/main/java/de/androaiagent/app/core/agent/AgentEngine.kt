@@ -15,6 +15,21 @@ import org.json.JSONObject
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+
+data class ContextUsageSnapshot(
+    val usedTokens: Int = 0,
+    val maxTokens: Int = 4096,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val isExactFromApi: Boolean = false,
+    val compactedCount: Int = 0,
+    val currentStep: Int = 0,
+    val maxSteps: Int = 10
+) {
+    val percent: Int
+        get() = if (maxTokens <= 0) 0 else ((usedTokens.toDouble() / maxTokens) * 100.0).toInt().coerceIn(0, 100)
+}
 
 data class ApprovalRequest(
     val approvalId: String,
@@ -72,12 +87,14 @@ interface AgentPersistenceHooks {
     )
     fun createTask(goal: String, lang: String, maxSteps: Int): SavedTaskState
     fun saveTask(taskId: String, status: String, step: Int, stateJson: String, lastReply: String = "", error: String = "")
+    fun updateTaskMaxSteps(taskId: String, maxSteps: Int) {}
     fun getTask(taskId: String): SavedTaskState?
     fun getLatestPausedTask(): SavedTaskState?
 }
 
 /**
- * Deterministic SLM state machine optimized for Xiaomi 14T Pro (Dimensity 9300+, 12 GB RAM).
+ * Deterministic SLM/Cloud agent state machine with dynamic configurable turns (1..200)
+ * and live context window utilization reporting.
  */
 class AgentEngine(
     val registry: ToolRegistry,
@@ -91,7 +108,8 @@ class AgentEngine(
     private val statusCallback: (TraceEvent) -> Unit = {},
     private val streamCallback: (String) -> Unit = {},
     private val mcpStatsCallback: (McpStatsSnapshot) -> Unit = {},
-    private val mcpDeciderProvider: (suspend (goal: String, foldedIndex: String, availableIds: List<String>, lang: String) -> List<String>?)? = null
+    private val mcpDeciderProvider: (suspend (goal: String, foldedIndex: String, availableIds: List<String>, lang: String) -> List<String>?)? = null,
+    private val contextUsageCallback: (ContextUsageSnapshot) -> Unit = {}
 ) {
     val mcpCatalog = McpCatalog(registry)
     private val router = ToolRouter(registry, DeviceProfiles.XIAOMI_14T_PRO.maxActiveTools)
@@ -100,10 +118,51 @@ class AgentEngine(
     private var stateSummary = JSONObject().put("goal", "").put("done", JSONArray()).put("facts", JSONArray())
     @Volatile private var useTagFallback = false
     @Volatile private var lastLang = "de"
+    private val liveMaxStepsOverride = AtomicInteger(0)
+    private val activeStepCounter = AtomicInteger(0)
+    private val activeMaxStepsCounter = AtomicInteger(0)
+
+    fun effectiveContextBudget(settings: AgentSettings): Int =
+        if (settings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API) {
+            maxOf(settings.nCtx, 32768).coerceIn(4096, 131072)
+        } else {
+            settings.nCtx.coerceIn(1024, 8192)
+        }
+
+    fun extendActiveTurns(delta: Int): Int {
+        val base = maxOf(activeMaxStepsCounter.get(), liveMaxStepsOverride.get(), settingsProvider().maxSteps)
+        val newMax = (base + delta).coerceIn(1, 200)
+        liveMaxStepsOverride.set(newMax)
+        if (activeMaxStepsCounter.get() > 0) {
+            activeMaxStepsCounter.set(newMax)
+        }
+        return newMax
+    }
+
+    fun setLiveMaxSteps(newMax: Int): Int {
+        val clamped = newMax.coerceIn(1, 200)
+        liveMaxStepsOverride.set(clamped)
+        if (activeMaxStepsCounter.get() > 0) {
+            activeMaxStepsCounter.set(maxOf(activeStepCounter.get(), clamped))
+        }
+        return clamped
+    }
+
+    fun activeStep(): Int = activeStepCounter.get()
+    fun activeMaxSteps(): Int = activeMaxStepsCounter.get()
 
     fun clearHistory() {
         history.clear()
         stateSummary = JSONObject().put("goal", "").put("done", JSONArray()).put("facts", JSONArray())
+        val s = settingsProvider()
+        contextUsageCallback(
+            ContextUsageSnapshot(
+                usedTokens = 0,
+                maxTokens = effectiveContextBudget(s),
+                currentStep = 0,
+                maxSteps = s.maxSteps
+            )
+        )
     }
 
     private fun resolveLang(prompt: String, configuredLang: String): String {
@@ -208,10 +267,10 @@ class AgentEngine(
         lang: String,
         trace: MutableList<TraceEvent>,
         step: Int = 0
-    ): List<Pair<String, String>> {
+    ): Pair<List<Pair<String, String>>, Boolean> {
         val limit = (effectiveCtx * 0.70).toInt()
         val est = estimateTokens(listOf("system" to systemPrefix) + messages)
-        if (est <= limit || messages.size <= 2) return messages
+        if (est <= limit || messages.size <= 2) return messages to false
         val pct = ((est.toDouble() / effectiveCtx.coerceAtLeast(1)) * 100).toInt().coerceAtMost(99)
         emit(trace, "compact", I18n.t(lang, "status_compacting", "pct" to pct))
         val older = messages.dropLast(2)
@@ -241,7 +300,7 @@ class AgentEngine(
             }
             stateSummary.put("done", trimmedDone)
         }
-        return messages.takeLast(2)
+        return messages.takeLast(2) to true
     }
 
     /**
@@ -390,7 +449,7 @@ class AgentEngine(
             }
         }
 
-        val effectiveMaxSteps = (customMaxSteps ?: settings.maxSteps).coerceIn(1, 50)
+        val effectiveMaxSteps = (customMaxSteps ?: settings.maxSteps).coerceIn(1, 200)
         val task = hooks.createTask(userPrompt, lang, effectiveMaxSteps)
         val cappedHistory = history.takeLast(4).map { (r, c) ->
             r to if (r == "assistant") truncate(c, 350) else truncate(c, 220)
@@ -407,13 +466,15 @@ class AgentEngine(
             trace = trace,
             shouldContinue = shouldContinue,
             onStepProgress = onStepProgress,
-            pauseOnApproval = pauseOnApproval
+            pauseOnApproval = pauseOnApproval,
+            isCustomLimit = customMaxSteps != null
         )
     }
 
     suspend fun resumeTask(
         taskId: String? = null,
         customMaxSteps: Int? = null,
+        extraSteps: Int = 0,
         shouldContinue: () -> Boolean = { true },
         onStepProgress: (Int, Int, String) -> Unit = { _, _, _ -> },
         pauseOnApproval: Boolean = false
@@ -439,7 +500,12 @@ class AgentEngine(
         } ?: run {
             stateSummary = JSONObject().put("goal", task.goal.take(180)).put("done", JSONArray()).put("facts", JSONArray())
         }
-        val effMax = (customMaxSteps ?: task.maxSteps).coerceIn(task.step + 1, 50)
+        val effMax = when {
+            customMaxSteps != null -> customMaxSteps.coerceIn(task.step + 1, 200)
+            extraSteps > 0 -> (task.step + extraSteps).coerceIn(task.step + 1, 200)
+            else -> maxOf(task.maxSteps, task.step + settingsProvider().maxSteps).coerceIn(task.step + 1, 200)
+        }
+        hooks.updateTaskMaxSteps(task.id, effMax)
 
         return runSlmLoop(
             taskId = task.id,
@@ -453,7 +519,8 @@ class AgentEngine(
             trace = mutableListOf(),
             shouldContinue = shouldContinue,
             onStepProgress = onStepProgress,
-            pauseOnApproval = pauseOnApproval
+            pauseOnApproval = pauseOnApproval,
+            isCustomLimit = customMaxSteps != null
         )
     }
 
@@ -480,7 +547,8 @@ class AgentEngine(
         trace: MutableList<TraceEvent>,
         shouldContinue: () -> Boolean = { true },
         onStepProgress: (Int, Int, String) -> Unit = { _, _, _ -> },
-        pauseOnApproval: Boolean = false
+        pauseOnApproval: Boolean = false,
+        isCustomLimit: Boolean = false
     ): AgentResponse {
         val settings = settingsProvider()
         val client = llmClientProvider()
@@ -587,122 +655,181 @@ class AgentEngine(
         }
 
         var emptyMcpOpenCount = 0
-        for (step in startStep..maxSteps) {
-            if (!shouldContinue()) {
-                val pauseMsg = if (lang == "en") "Paused at step ${step - 1}/$maxSteps (waiting for charger)."
-                else "Pausiert bei Schritt ${step - 1}/$maxSteps (wartet aufs Ladegerät)."
-                emit(trace, "paused", pauseMsg)
-                hooks.saveTask(taskId, "paused_charging", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = pauseMsg)
-                return AgentResponse(pauseMsg, lang, false, lastModel, step - 1, trace, paused = true, taskId = taskId)
-            }
-            onStepProgress(step, maxSteps, "Schritt $step/$maxSteps")
+        var compactedCount = 0
+        var currentMax = maxSteps.coerceIn(startStep, 200)
+        liveMaxStepsOverride.set(0)
+        activeMaxStepsCounter.set(currentMax)
+        activeStepCounter.set(startStep)
 
-            var effMaxTokens = settings.maxTokens
-            var effCtx = settings.nCtx
-            if (settings.thermalPacingEnabled && settings.engineMode == de.androaiagent.app.core.config.EngineMode.EMBEDDED_NATIVE) {
-                val advice = DeviceProfiles.evaluateThermalAndBattery(
-                    DeviceProfiles.XIAOMI_14T_PRO,
-                    telemetryProvider(),
-                    settings.maxTokens,
-                    settings.nCtx
-                )
-                effMaxTokens = advice.effectiveMaxTokens
-                effCtx = advice.effectiveNCtx
-                if (advice.cooldownMs > 0L) {
-                    emit(trace, "thermal", I18n.t(lang, "status_thermal", "reason" to advice.reason, "ms" to advice.cooldownMs))
-                    delay(advice.cooldownMs)
+        fun refreshCurrentMax(): Int {
+            val liveOverride = liveMaxStepsOverride.get()
+            val candidate = when {
+                liveOverride > 0 -> liveOverride
+                !isCustomLimit -> maxOf(currentMax, settingsProvider().maxSteps)
+                else -> currentMax
+            }.coerceIn(1, 200)
+            if (candidate != currentMax) {
+                if (candidate > currentMax) {
+                    hooks.updateTaskMaxSteps(taskId, candidate)
                 }
+                currentMax = candidate
+                activeMaxStepsCounter.set(currentMax)
             }
-            if (settings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API && settings.enableThinking) {
-                effMaxTokens = maxOf(effMaxTokens, 2048)
-            }
+            return currentMax
+        }
 
-            working = compactIfNeeded(sysPrefix, working, effCtx, lang, trace, step = step).toMutableList()
-            val promptMessages = buildList {
-                add("system" to sysPrefix)
-                addAll(working)
-                add("user" to "[STATE]\n${buildDynamicState(step, maxSteps, lang)}")
-            }
-            emit(trace, "thinking", I18n.t(lang, "status_thinking", "step" to step, "max" to maxSteps))
+        try {
+            var step = startStep - 1
+            while (step < refreshCurrentMax()) {
+                step++
+                activeStepCounter.set(step)
+                if (!shouldContinue()) {
+                    val pauseMsg = if (lang == "en") "Paused at step ${step - 1}/$currentMax (waiting for charger)."
+                    else "Pausiert bei Schritt ${step - 1}/$currentMax (wartet aufs Ladegerät)."
+                    emit(trace, "paused", pauseMsg)
+                    hooks.saveTask(taskId, "paused_charging", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = pauseMsg)
+                    return AgentResponse(pauseMsg, lang, false, lastModel, step - 1, trace, paused = true, taskId = taskId)
+                }
+                onStepProgress(step, currentMax, "Schritt $step/$currentMax")
 
-            val streamBuf = StringBuilder()
-            val completion = try {
-                val stopSeqs = if (useTagFallback) listOf("</tool_call>") else emptyList()
-                client.chatCompletion(
-                    messages = promptMessages,
-                    model = settings.modelOverride.ifBlank { null },
-                    maxTokens = effMaxTokens,
-                    temperature = DeviceProfiles.XIAOMI_14T_PRO.temperature,
-                    stop = stopSeqs,
-                    responseFormat = responseFormat,
-                    enableThinking = settings.enableThinking,
-                    stream = settings.streamEnabled,
-                    onToken = { tok ->
-                        streamBuf.append(tok)
-                        streamCallback(streamBuf.toString())
-                    },
-                    onRetry = { reason, a, m ->
-                        emit(trace, "retry", I18n.t(lang, "status_retry", "reason" to reason, "attempt" to a, "max" to m))
+                val liveSettings = settingsProvider()
+                var effMaxTokens = liveSettings.maxTokens
+                var effCtx = effectiveContextBudget(liveSettings)
+                if (liveSettings.thermalPacingEnabled && liveSettings.engineMode == de.androaiagent.app.core.config.EngineMode.EMBEDDED_NATIVE) {
+                    val advice = DeviceProfiles.evaluateThermalAndBattery(
+                        DeviceProfiles.XIAOMI_14T_PRO,
+                        telemetryProvider(),
+                        liveSettings.maxTokens,
+                        effCtx
+                    )
+                    effMaxTokens = advice.effectiveMaxTokens
+                    effCtx = advice.effectiveNCtx
+                    if (advice.cooldownMs > 0L) {
+                        emit(trace, "thermal", I18n.t(lang, "status_thermal", "reason" to advice.reason, "ms" to advice.cooldownMs))
+                        delay(advice.cooldownMs)
                     }
+                }
+                if (liveSettings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API && liveSettings.enableThinking) {
+                    effMaxTokens = maxOf(effMaxTokens, 2048)
+                }
+
+                val (compactedMsgs, didCompact) = compactIfNeeded(sysPrefix, working, effCtx, lang, trace, step = step)
+                if (didCompact) compactedCount++
+                working = compactedMsgs.toMutableList()
+                val promptMessages = buildList {
+                    add("system" to sysPrefix)
+                    addAll(working)
+                    add("user" to "[STATE]\n${buildDynamicState(step, currentMax, lang)}")
+                }
+                val estPromptTokens = estimateTokens(promptMessages)
+                contextUsageCallback(
+                    ContextUsageSnapshot(
+                        usedTokens = estPromptTokens,
+                        maxTokens = effCtx,
+                        promptTokens = estPromptTokens,
+                        completionTokens = 0,
+                        isExactFromApi = false,
+                        compactedCount = compactedCount,
+                        currentStep = step,
+                        maxSteps = currentMax
+                    )
                 )
-            } catch (_: LlmUnsupportedException) {
-                if (!useTagFallback && responseFormat != null) {
-                    useTagFallback = true
-                    responseFormat = null
-                    streamBuf.setLength(0)
-                    sysPrefix = if (useProgressive) {
-                        val metaOnly = activeTools.filter { it.category == "_meta" }
-                        buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, true, metaOnly)
+                emit(trace, "thinking", I18n.t(lang, "status_thinking", "step" to step, "max" to currentMax))
+
+                val streamBuf = StringBuilder()
+                val completion = try {
+                    val stopSeqs = if (useTagFallback) listOf("</tool_call>") else emptyList()
+                    client.chatCompletion(
+                        messages = promptMessages,
+                        model = liveSettings.modelOverride.ifBlank { null },
+                        maxTokens = effMaxTokens,
+                        temperature = DeviceProfiles.XIAOMI_14T_PRO.temperature,
+                        stop = stopSeqs,
+                        responseFormat = responseFormat,
+                        enableThinking = liveSettings.enableThinking,
+                        stream = liveSettings.streamEnabled,
+                        onToken = { tok ->
+                            streamBuf.append(tok)
+                            streamCallback(streamBuf.toString())
+                        },
+                        onRetry = { reason, a, m ->
+                            emit(trace, "retry", I18n.t(lang, "status_retry", "reason" to reason, "attempt" to a, "max" to m))
+                        }
+                    )
+                } catch (_: LlmUnsupportedException) {
+                    if (!useTagFallback && responseFormat != null) {
+                        useTagFallback = true
+                        responseFormat = null
+                        streamBuf.setLength(0)
+                        sysPrefix = if (useProgressive) {
+                            val metaOnly = activeTools.filter { it.category == "_meta" }
+                            buildProgressiveSystemPrefix(mcpIndex, mountedTools, lang, true, metaOnly)
+                        } else {
+                            buildStaticSystemPrefix(activeTools, lang, true)
+                        }
+                        emit(trace, "fallback", I18n.t(lang, "status_fallback"))
+                        try {
+                            client.chatCompletion(
+                                messages = listOf("system" to sysPrefix) + promptMessages.drop(1),
+                                model = liveSettings.modelOverride.ifBlank { null },
+                                maxTokens = effMaxTokens,
+                                temperature = DeviceProfiles.XIAOMI_14T_PRO.temperature,
+                                stop = listOf("</tool_call>"),
+                                responseFormat = null,
+                                enableThinking = liveSettings.enableThinking,
+                                stream = liveSettings.streamEnabled,
+                                onToken = { tok ->
+                                    streamBuf.append(tok)
+                                    streamCallback(streamBuf.toString())
+                                },
+                                onRetry = { reason, a, m ->
+                                    emit(trace, "retry", I18n.t(lang, "status_retry", "reason" to reason, "attempt" to a, "max" to m))
+                                }
+                            )
+                        } catch (e2: LlmApiException) {
+                            hooks.saveTask(taskId, "paused_waiting_model", step - 1, serializeState(working, seenCallsInit, tainted), error = e2.message ?: "error")
+                            val detail = e2.message?.takeIf { it.isNotBlank() }?.let {
+                                "\n(${e2.statusCode?.let { c -> "HTTP $c: " } ?: ""}${it.take(180)})"
+                            }.orEmpty()
+                            return AgentResponse(I18n.t(lang, "task_paused", "id" to taskId) + detail, lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
+                        }
                     } else {
-                        buildStaticSystemPrefix(activeTools, lang, true)
+                        val msg = I18n.t(lang, "llm_error", "err" to "unsupported_parameter")
+                        hooks.saveTask(taskId, "failed", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = msg, error = "unsupported_parameter")
+                        return AgentResponse(msg, lang, model = lastModel, steps = step, trace = trace, aborted = true, taskId = taskId)
                     }
-                    emit(trace, "fallback", I18n.t(lang, "status_fallback"))
-                    try {
-                        client.chatCompletion(
-                            messages = listOf("system" to sysPrefix) + promptMessages.drop(1),
-                            model = settings.modelOverride.ifBlank { null },
-                            maxTokens = effMaxTokens,
-                            temperature = DeviceProfiles.XIAOMI_14T_PRO.temperature,
-                            stop = listOf("</tool_call>"),
-                            responseFormat = null,
-                            enableThinking = settings.enableThinking,
-                            stream = settings.streamEnabled,
-                            onToken = { tok ->
-                                streamBuf.append(tok)
-                                streamCallback(streamBuf.toString())
-                            },
-                            onRetry = { reason, a, m ->
-                                emit(trace, "retry", I18n.t(lang, "status_retry", "reason" to reason, "attempt" to a, "max" to m))
-                            }
-                        )
-                    } catch (e2: LlmApiException) {
-                        hooks.saveTask(taskId, "paused_waiting_model", step - 1, serializeState(working, seenCallsInit, tainted), error = e2.message ?: "error")
-                        val detail = e2.message?.takeIf { it.isNotBlank() }?.let {
-                            "\n(${e2.statusCode?.let { c -> "HTTP $c: " } ?: ""}${it.take(180)})"
-                        }.orEmpty()
-                        return AgentResponse(I18n.t(lang, "task_paused", "id" to taskId) + detail, lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
-                    }
-                } else {
-                    val msg = I18n.t(lang, "llm_error", "err" to "unsupported_parameter")
-                    hooks.saveTask(taskId, "failed", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = msg, error = "unsupported_parameter")
-                    return AgentResponse(msg, lang, model = lastModel, steps = step, trace = trace, aborted = true, taskId = taskId)
+                } catch (e: LlmApiException) {
+                    hooks.saveTask(taskId, "paused_waiting_model", step - 1, serializeState(working, seenCallsInit, tainted), error = e.message ?: "unreachable")
+                    val detail = e.message?.takeIf { it.isNotBlank() }?.let {
+                        "\n(${e.statusCode?.let { c -> "HTTP $c: " } ?: ""}${it.take(180)})"
+                    }.orEmpty()
+                    val msg = I18n.t(lang, "task_paused", "id" to taskId) + detail
+                    return AgentResponse(msg, lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
                 }
-            } catch (e: LlmApiException) {
-                hooks.saveTask(taskId, "paused_waiting_model", step - 1, serializeState(working, seenCallsInit, tainted), error = e.message ?: "unreachable")
-                val detail = e.message?.takeIf { it.isNotBlank() }?.let {
-                    "\n(${e.statusCode?.let { c -> "HTTP $c: " } ?: ""}${it.take(180)})"
-                }.orEmpty()
-                val msg = I18n.t(lang, "task_paused", "id" to taskId) + detail
-                return AgentResponse(msg, lang, model = lastModel, steps = step - 1, trace = trace, aborted = true, paused = true, taskId = taskId)
-            }
 
-            if (completion.model.isNotBlank()) lastModel = completion.model
-            emit(
-                trace,
-                "metrics",
-                I18n.t(lang, "status_thinking_tps", "step" to step, "max" to maxSteps, "tps" to String.format("%.1f", completion.tokensPerSec)),
-                completion.tokensPerSec
-            )
+                val usedPrompt = if (completion.promptTokens > 0) completion.promptTokens else estPromptTokens
+                val usedComp = if (completion.completionTokens > 0) completion.completionTokens
+                else estimateTokens(listOf("assistant" to (completion.content + completion.reasoningContent)))
+                contextUsageCallback(
+                    ContextUsageSnapshot(
+                        usedTokens = usedPrompt + usedComp,
+                        maxTokens = effCtx,
+                        promptTokens = usedPrompt,
+                        completionTokens = usedComp,
+                        isExactFromApi = completion.promptTokens > 0,
+                        compactedCount = compactedCount,
+                        currentStep = step,
+                        maxSteps = currentMax
+                    )
+                )
+
+                if (completion.model.isNotBlank()) lastModel = completion.model
+                emit(
+                    trace,
+                    "metrics",
+                    I18n.t(lang, "status_thinking_tps", "step" to step, "max" to currentMax, "tps" to String.format("%.1f", completion.tokensPerSec)),
+                    completion.tokensPerSec
+                )
 
             val parsed = SchemaProtocol.parseModelAction(completion.content, activeNames, paramMap)
             if (parsed.action == "final_answer") {
@@ -846,10 +973,17 @@ class AgentEngine(
                 hooks.saveTask(taskId, "aborted", step, serializeState(working, seenCallsInit, tainted), lastReply = res.summary)
                 return AgentResponse(res.summary, lang, false, lastModel, step, trace, aborted = true, taskId = taskId)
             }
+            refreshCurrentMax()
         }
 
-        val maxMsg = I18n.t(lang, "max_steps_reached", "max" to maxSteps)
-        hooks.saveTask(taskId, "paused", maxSteps, serializeState(working, seenCallsInit, tainted), lastReply = maxMsg)
-        return AgentResponse(maxMsg, lang, false, lastModel, maxSteps, trace, aborted = true, paused = true, taskId = taskId)
+        val finalMax = currentMax
+        val maxMsg = I18n.t(lang, "max_steps_reached", "max" to finalMax)
+        hooks.saveTask(taskId, "paused", finalMax, serializeState(working, seenCallsInit, tainted), lastReply = maxMsg)
+        return AgentResponse(maxMsg, lang, false, lastModel, finalMax, trace, aborted = true, paused = true, taskId = taskId)
+        } finally {
+            activeStepCounter.set(0)
+            activeMaxStepsCounter.set(0)
+            liveMaxStepsOverride.set(0)
+        }
     }
 }

@@ -1338,6 +1338,14 @@ class AgentRepositories(
         db.writableDatabase.update("tasks", cv, "id = ?", arrayOf(taskId))
     }
 
+    override fun updateTaskMaxSteps(taskId: String, maxSteps: Int) {
+        val cv = ContentValues().apply {
+            put("max_steps", maxSteps.coerceIn(1, 200))
+            put("updated_at_ms", System.currentTimeMillis())
+        }
+        db.writableDatabase.update("tasks", cv, "id = ?", arrayOf(taskId))
+    }
+
     override fun getTask(taskId: String): SavedTaskState? {
         db.readableDatabase.rawQuery("SELECT * FROM tasks WHERE id = ?", arrayOf(taskId)).use { c ->
             return if (c.moveToFirst()) readTask(c) else null

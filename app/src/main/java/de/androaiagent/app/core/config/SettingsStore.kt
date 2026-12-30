@@ -89,9 +89,9 @@ class SettingsStore(context: Context) {
             lang = prefs.getString("lang", "auto") ?: "auto",
             hitlMode = runCatching { HitlMode.valueOf(hitlName) }.getOrDefault(HitlMode.CONFIRM),
             modelOverride = prefs.getString("modelOverride", "") ?: "",
-            nCtx = prefs.getInt("nCtx", DeviceProfiles.XIAOMI_14T_PRO.nCtx).coerceIn(1024, 8192),
+            nCtx = prefs.getInt("nCtx", DeviceProfiles.XIAOMI_14T_PRO.nCtx).coerceIn(1024, 131072),
             maxTokens = prefs.getInt("maxTokens", DeviceProfiles.XIAOMI_14T_PRO.maxTokens).coerceIn(64, 2048),
-            maxSteps = prefs.getInt("maxSteps", DeviceProfiles.XIAOMI_14T_PRO.maxSteps).coerceIn(1, 50),
+            maxSteps = prefs.getInt("maxSteps", DeviceProfiles.XIAOMI_14T_PRO.maxSteps).coerceIn(1, 200),
             maxActiveTools = prefs.getInt("maxActiveTools", DeviceProfiles.XIAOMI_14T_PRO.maxActiveTools).coerceIn(2, 12),
             enableThinking = prefs.getBoolean("enableThinking", false),
             fastPathEnabled = prefs.getBoolean("fastPathEnabled", true),
@@ -134,9 +134,9 @@ class SettingsStore(context: Context) {
             .putString("lang", settings.lang)
             .putString("hitlMode", settings.hitlMode.name)
             .putString("modelOverride", settings.modelOverride.trim())
-            .putInt("nCtx", settings.nCtx.coerceIn(1024, 8192))
+            .putInt("nCtx", settings.nCtx.coerceIn(1024, 131072))
             .putInt("maxTokens", settings.maxTokens.coerceIn(64, 2048))
-            .putInt("maxSteps", settings.maxSteps.coerceIn(1, 50))
+            .putInt("maxSteps", settings.maxSteps.coerceIn(1, 200))
             .putInt("maxActiveTools", settings.maxActiveTools.coerceIn(2, 12))
             .putBoolean("enableThinking", settings.enableThinking)
             .putBoolean("fastPathEnabled", settings.fastPathEnabled)

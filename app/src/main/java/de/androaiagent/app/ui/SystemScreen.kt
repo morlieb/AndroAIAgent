@@ -300,7 +300,16 @@ fun SystemTab(
                                     }
                                     Text("Schritt ${task.step}/${task.maxSteps}", style = MaterialTheme.typography.bodySmall)
                                     if (task.status.startsWith("paused")) {
-                                        Button(onClick = { vm.resumeTask(task.id) }, shape = RoundedCornerShape(12.dp)) { Text("Fortsetzen") }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { vm.resumeTask(task.id, extraTurns = state.settings.maxSteps.coerceAtLeast(10)) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("Fortsetzen (+${state.settings.maxSteps.coerceAtLeast(10)})", fontSize = 12.sp) }
+                                            OutlinedButton(
+                                                onClick = { vm.resumeTask(task.id, extraTurns = 25) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("+25", fontSize = 12.sp) }
+                                        }
                                     }
                                 }
                             }
@@ -376,6 +385,73 @@ fun SystemTab(
                                 ToggleRow("Android-Kalender bidirektional syncen", cfg.syncAndroidCalendar) { v -> vm.updateSettings { it.copy(syncAndroidCalendar = v) } }
                                 ToggleRow("Token-Streaming im Chat", cfg.streamEnabled) { v -> vm.updateSettings { it.copy(streamEnabled = v) } }
                                 ToggleRow("Fast-Path (0-Latenz Timer/Notiz)", cfg.fastPathEnabled) { v -> vm.updateSettings { it.copy(fastPathEnabled = v) } }
+
+                                HorizontalDivider(color = AmoledColors.Border)
+                                var sysTurnsInput by remember(cfg.maxSteps) { mutableStateOf(cfg.maxSteps.toString()) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Agent-Turns Limit (1–200)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                    StatusBadge("${cfg.maxSteps} Turns", AmoledColors.Violet)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(10, 25, 50, 100, 200).forEach { n ->
+                                        FilterChip(
+                                            selected = cfg.maxSteps == n,
+                                            onClick = { sysTurnsInput = n.toString(); vm.setMaxSteps(n) },
+                                            label = { Text("$n", fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Slider(
+                                    value = cfg.maxSteps.toFloat().coerceIn(1f, 200f),
+                                    onValueChange = {
+                                        val v = it.toInt().coerceIn(1, 200)
+                                        sysTurnsInput = v.toString()
+                                        vm.updateSettings { s -> s.copy(maxSteps = v) }
+                                    },
+                                    onValueChangeFinished = {
+                                        vm.setMaxSteps(sysTurnsInput.toIntOrNull() ?: cfg.maxSteps)
+                                    },
+                                    valueRange = 1f..200f
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = sysTurnsInput,
+                                        onValueChange = { raw -> sysTurnsInput = raw.filter { it.isDigit() }.take(3) },
+                                        label = { Text("Eigene Turn-Anzahl (1–200)") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = { vm.setMaxSteps((sysTurnsInput.toIntOrNull() ?: cfg.maxSteps).coerceIn(1, 200)) },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) { Text("OK") }
+                                }
+
+                                HorizontalDivider(color = AmoledColors.Border)
+                                Text("Kontextfenster (nCtx · lokal max. 8K, Cloud bis 128K)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(4096 to "4K", 8192 to "8K", 32768 to "32K", 65536 to "64K", 131072 to "128K").forEach { (valCtx, lbl) ->
+                                        FilterChip(
+                                            selected = cfg.nCtx == valCtx,
+                                            onClick = { vm.updateSettings { it.copy(nCtx = valCtx) } },
+                                            label = { Text(lbl, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -496,6 +572,15 @@ fun SystemTab(
                                         label = { Text("OpenRouter · Nemotron 3.5 (Free)", fontSize = 11.sp) }
                                     )
                                     FilterChip(
+                                        selected = apiUrlInput.contains("openrouter.ai", true) && modelOverrideInput == "deepseek/deepseek-v3.2",
+                                        onClick = {
+                                            apiUrlInput = "https://openrouter.ai/api/v1"
+                                            modelOverrideInput = "deepseek/deepseek-v3.2"
+                                            vm.setNetworkMode(NetworkMode.HTTPS_STRICT)
+                                        },
+                                        label = { Text("OpenRouter · DeepSeek V3.2", fontSize = 11.sp) }
+                                    )
+                                    FilterChip(
                                         selected = apiUrlInput.contains("127.0.0.1") || apiUrlInput.contains("localhost"),
                                         onClick = {
                                             apiUrlInput = "http://127.0.0.1:8080/v1"
@@ -529,12 +614,28 @@ fun SystemTab(
                                     listOf(
                                         "nvidia/nemotron-3.5-super-vl",
                                         "nvidia/nemotron-3.5-super-vl:free",
+                                        "deepseek/deepseek-v3.2",
+                                        "deepseek/deepseek-r1",
                                         "nvidia/nemotron-3-super-120b-a12b",
                                         "nvidia/nemotron-3-ultra-550b-a55b:free"
                                     ).forEach { id ->
                                         SuggestionChip(
                                             onClick = { modelOverrideInput = id },
                                             label = { Text(id.substringAfter('/'), fontSize = 10.5.sp) }
+                                        )
+                                    }
+                                }
+
+                                Text("Agent-Turns für Cloud-Tests (aktuell: ${cfg.maxSteps})", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Violet)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(10, 25, 50, 100, 200).forEach { n ->
+                                        FilterChip(
+                                            selected = cfg.maxSteps == n,
+                                            onClick = { vm.setMaxSteps(n) },
+                                            label = { Text("$n Turns", fontSize = 11.sp) }
                                         )
                                     }
                                 }

@@ -330,4 +330,123 @@ class HardeningAndCoreTests {
         val qwen4 = DeviceProfiles.XIAOMI_14T_PRO_MODELS.first { it.id == "qwen4-35b-a3b" }
         assertEquals(1, qwen4.extraHfFilenames.size)
     }
+
+    @Test
+    fun testDynamicTurnsAndContextUsage() {
+        val openAi = de.androaiagent.app.core.network.OpenAiCompatClient.Companion
+
+        // SSE captures both prompt_tokens and completion_tokens
+        val sse = sequenceOf(
+            """data: {"id":"2","model":"deepseek/deepseek-v3.2","choices":[{"delta":{"content":"ok"}}]}""",
+            """data: {"id":"2","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1420,"completion_tokens":38}}""",
+            "data: [DONE]"
+        )
+        val parsed = openAi.parseSseLines(sse)
+        assertEquals(1420, parsed.promptTokens)
+        assertEquals(38, parsed.usageTokens)
+
+        // ContextUsageSnapshot percentage clamping
+        val snapLow = ContextUsageSnapshot(usedTokens = 4096, maxTokens = 32768)
+        assertEquals(12, snapLow.percent)
+        val snapOver = ContextUsageSnapshot(usedTokens = 50000, maxTokens = 32768)
+        assertEquals(100, snapOver.percent)
+        val snapZero = ContextUsageSnapshot(usedTokens = 100, maxTokens = 0)
+        assertEquals(0, snapZero.percent)
+
+        // Dynamic turn extension & context budget scaling
+        var settings = AgentSettings(engineMode = EngineMode.EXTERNAL_OPENAI_API, nCtx = 4096, maxSteps = 10)
+        val savedTasks = mutableMapOf<String, SavedTaskState>()
+        val snapshots = mutableListOf<ContextUsageSnapshot>()
+        val hooks = object : AgentPersistenceHooks {
+            override fun getIdempotency(executionId: String): ToolResult? = null
+            override fun putIdempotency(executionId: String, toolName: String, result: ToolResult) {}
+            override fun logAudit(
+                sessionId: String, userPrompt: String, model: String, toolName: String,
+                argsJson: String, policyDecision: String, approved: Boolean, resultSummary: String, undoId: String?
+            ) {}
+            override fun createTask(goal: String, lang: String, maxSteps: Int): SavedTaskState {
+                val t = SavedTaskState("t1", goal, lang, "running", 0, maxSteps, "{}", "", "", 0L)
+                savedTasks["t1"] = t
+                return t
+            }
+            override fun saveTask(taskId: String, status: String, step: Int, stateJson: String, lastReply: String, error: String) {
+                val prev = savedTasks[taskId] ?: return
+                savedTasks[taskId] = prev.copy(status = status, step = step, stateJson = stateJson, lastReply = lastReply, error = error)
+            }
+            override fun updateTaskMaxSteps(taskId: String, maxSteps: Int) {
+                val prev = savedTasks[taskId] ?: return
+                savedTasks[taskId] = prev.copy(maxSteps = maxSteps)
+            }
+            override fun getTask(taskId: String): SavedTaskState? = savedTasks[taskId]
+            override fun getLatestPausedTask(): SavedTaskState? = savedTasks.values.firstOrNull { it.status == "paused" }
+        }
+        val fakeClient = object : de.androaiagent.app.core.network.LlmClient {
+            var callCount = 0
+            override suspend fun listModels(): List<String> = listOf("deepseek/deepseek-v3.2")
+            override suspend fun chatCompletion(
+                messages: List<Pair<String, String>>,
+                model: String?,
+                maxTokens: Int,
+                temperature: Double,
+                stop: List<String>,
+                responseFormat: org.json.JSONObject?,
+                enableThinking: Boolean,
+                stream: Boolean,
+                onToken: ((String) -> Unit)?,
+                onRetry: ((String, Int, Int) -> Unit)?
+            ): de.androaiagent.app.core.network.CompletionResult {
+                callCount++
+                return if (callCount < 14) {
+                    de.androaiagent.app.core.network.CompletionResult(
+                        content = """{"action":"unknown_step_$callCount"}""",
+                        finishReason = "stop",
+                        model = "deepseek/deepseek-v3.2",
+                        promptTokens = 500 + callCount * 100,
+                        completionTokens = 20
+                    )
+                } else {
+                    de.androaiagent.app.core.network.CompletionResult(
+                        content = """{"action":"final_answer","message":"Done at 14"}""",
+                        finishReason = "stop",
+                        model = "deepseek/deepseek-v3.2",
+                        promptTokens = 1900,
+                        completionTokens = 12
+                    )
+                }
+            }
+        }
+        val engine = AgentEngine(
+            registry = ToolRegistry(),
+            policy = PolicyEngine(offlineOnly = false, hitlMode = HitlMode.AUTO),
+            settingsProvider = { settings },
+            llmClientProvider = { fakeClient },
+            telemetryProvider = { DeviceTelemetry(batteryPercent = 80, temperatureC = 32.0) },
+            hooks = hooks,
+            contextUsageCallback = { snapshots.add(it) }
+        )
+
+        // Effective context budget: Cloud >= 32K, Local <= 8K
+        assertEquals(32768, engine.effectiveContextBudget(settings))
+        assertEquals(8192, engine.effectiveContextBudget(settings.copy(engineMode = EngineMode.EMBEDDED_NATIVE, nCtx = 32768)))
+
+        // extendActiveTurns & setLiveMaxSteps clamping
+        assertEquals(35, engine.extendActiveTurns(25))
+        assertEquals(200, engine.extendActiveTurns(500))
+        assertEquals(12, engine.setLiveMaxSteps(12))
+
+        // Run pauses at 10 turns, resumeTask(extraSteps = 15) continues and finishes at turn 14
+        settings = settings.copy(maxSteps = 10)
+        kotlinx.coroutines.runBlocking {
+            val first = engine.runTurn("DeepSeek multi-step test")
+            assertTrue(first.paused)
+            assertEquals(10, first.steps)
+            assertTrue(snapshots.any { it.isExactFromApi && it.maxTokens == 32768 })
+
+            val resumed = engine.resumeTask(first.taskId, extraSteps = 15)
+            assertFalse(resumed.paused)
+            assertEquals(14, resumed.steps)
+            assertEquals("Done at 14", resumed.reply)
+            assertEquals(25, savedTasks["t1"]?.maxSteps)
+        }
+    }
 }

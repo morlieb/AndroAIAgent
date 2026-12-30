@@ -8,12 +8,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +44,14 @@ import java.time.format.DateTimeFormatter
 
 private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
+private fun formatTok(tokens: Int): String = when {
+    tokens >= 1000 -> {
+        val k = tokens / 1000.0
+        if (k >= 10.0) "${k.toInt()}k" else String.format("%.1fk", k)
+    }
+    else -> tokens.toString()
+}
+
 @Composable
 fun ChatTab(
     state: UiState,
@@ -49,6 +60,8 @@ fun ChatTab(
     onOpenModels: () -> Unit = {}
 ) {
     var input by remember { mutableStateOf("") }
+    var showTurnConfig by remember { mutableStateOf(false) }
+    var customTurnsInput by remember(state.settings.maxSteps) { mutableStateOf(state.settings.maxSteps.toString()) }
     val listState = rememberLazyListState()
     val context = LocalContext.current
 
@@ -92,6 +105,12 @@ fun ChatTab(
         }
 
         // Compact live status / telemetry ribbon
+        val ctx = state.contextUsage
+        val ctxColor = when {
+            ctx.percent >= 85 -> AmoledColors.Crimson
+            ctx.percent >= 65 -> AmoledColors.Amber
+            else -> AmoledColors.Cyan
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -116,6 +135,19 @@ fun ChatTab(
                 color = if (engineActive) AmoledColors.Emerald else AmoledColors.Amber,
                 pulse = state.isBusy
             )
+            // Clickable Turn Limit badge
+            Box(modifier = Modifier.clickable { showTurnConfig = !showTurnConfig }) {
+                StatusBadge(
+                    if (state.isBusy && ctx.currentStep > 0) "Turn ${ctx.currentStep}/${ctx.maxSteps} ▾"
+                    else "Max ${state.settings.maxSteps} Turns ▾",
+                    AmoledColors.Violet
+                )
+            }
+            // Context window utilization badge
+            StatusBadge(
+                "CTX ${ctx.percent}% · ${formatTok(ctx.usedTokens)}/${formatTok(ctx.maxTokens)}",
+                ctxColor
+            )
             if (state.detectedSoc.isNotBlank()) {
                 StatusBadge(state.detectedSoc, AmoledColors.Cyan)
             }
@@ -136,15 +168,135 @@ fun ChatTab(
             }
         }
 
-        // Active tasks / timers mini bar
-        val activeTimers = state.timers.filter { it.status == "active" }
-        val activeTask = state.tasks.firstOrNull { it.status == "waiting_approval" || it.status == "paused_thermal" }
-        AnimatedVisibility(visible = activeTimers.isNotEmpty() || activeTask != null) {
-            Row(
+        // Compact Context Utilization Bar + mid-run turn extension chips
+        AnimatedVisibility(visible = ctx.usedTokens > 0 || state.isBusy) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { (ctx.percent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = ctxColor,
+                    trackColor = AmoledColors.SurfaceElevated
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val srcTag = if (ctx.isExactFromApi) "API" else "est."
+                    val compTag = if (ctx.compactedCount > 0) " · ${ctx.compactedCount}× komp." else ""
+                    Text(
+                        "Kontext: ${formatTok(ctx.usedTokens)} / ${formatTok(ctx.maxTokens)} (${ctx.percent}%) · $srcTag$compTag",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ctxColor
+                    )
+                    if (state.isBusy) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(modifier = Modifier.clickable { vm.extendActiveTurns(10) }) {
+                                StatusBadge("+10", AmoledColors.Emerald)
+                            }
+                            Box(modifier = Modifier.clickable { vm.extendActiveTurns(25) }) {
+                                StatusBadge("+25", AmoledColors.Cyan)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expandable Turn Limit Configurator (1..200)
+        AnimatedVisibility(visible = showTurnConfig) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                border = BorderStroke(1.dp, AmoledColors.BorderGlow),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Agent-Turns anpassen (1–200)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
+                        StatusBadge("${state.settings.maxSteps} Turns", AmoledColors.Violet)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(10, 25, 50, 100, 200).forEach { n ->
+                            FilterChip(
+                                selected = state.settings.maxSteps == n,
+                                onClick = {
+                                    customTurnsInput = n.toString()
+                                    vm.setMaxSteps(n)
+                                },
+                                label = { Text("$n", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Slider(
+                        value = state.settings.maxSteps.toFloat().coerceIn(1f, 200f),
+                        onValueChange = {
+                            val v = it.toInt().coerceIn(1, 200)
+                            customTurnsInput = v.toString()
+                            vm.updateSettings { s -> s.copy(maxSteps = v) }
+                        },
+                        onValueChangeFinished = {
+                            val v = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
+                            vm.setMaxSteps(v)
+                        },
+                        valueRange = 1f..200f
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customTurnsInput,
+                            onValueChange = { raw -> customTurnsInput = raw.filter { it.isDigit() }.take(3) },
+                            label = { Text("Exakte Anzahl") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val parsed = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
+                                val clamped = parsed.coerceIn(1, 200)
+                                customTurnsInput = clamped.toString()
+                                vm.setMaxSteps(clamped)
+                                showTurnConfig = false
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text("OK") }
+                    }
+                }
+            }
+        }
+
+        // Active tasks / timers mini bar
+        val activeTimers = state.timers.filter { it.status == "active" }
+        val activeTask = state.tasks.firstOrNull {
+            it.status in setOf("paused", "paused_waiting_model", "waiting_approval", "paused_thermal")
+        }
+        AnimatedVisibility(visible = activeTimers.isNotEmpty() || (activeTask != null && !state.isBusy)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 activeTimers.take(2).forEach { tm ->
                     val remSec = ((tm.expiresAtMs - state.nowMs) / 1000L).coerceAtLeast(0L)
@@ -153,11 +305,19 @@ fun ChatTab(
                         color = AmoledColors.Cyan
                     )
                 }
-                if (activeTask != null) {
+                if (activeTask != null && !state.isBusy) {
                     AssistChip(
-                        onClick = { vm.resumeTask(activeTask.id) },
-                        label = { Text("Task fortsetzen", fontSize = 11.sp) },
+                        onClick = { vm.resumeTask(activeTask.id, extraTurns = 10) },
+                        label = { Text("Fortsetzen (+10)", fontSize = 11.sp) },
                         leadingIcon = { Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(14.dp)) }
+                    )
+                    AssistChip(
+                        onClick = { vm.resumeTask(activeTask.id, extraTurns = 25) },
+                        label = { Text("+25 Turns", fontSize = 11.sp) }
+                    )
+                    AssistChip(
+                        onClick = { vm.resumeTask(activeTask.id, extraTurns = 50) },
+                        label = { Text("+50 Turns", fontSize = 11.sp) }
                     )
                 }
             }

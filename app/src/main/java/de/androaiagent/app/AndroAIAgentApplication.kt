@@ -62,6 +62,7 @@ class AppContainer(val app: Application) {
     @Volatile var statusBridge: (TraceEvent) -> Unit = {}
     @Volatile var streamBridge: (String) -> Unit = {}
     @Volatile var mcpStatsBridge: (McpStatsSnapshot) -> Unit = {}
+    @Volatile var contextUsageBridge: (de.androaiagent.app.core.agent.ContextUsageSnapshot) -> Unit = {}
 
     val agentEngine: AgentEngine
 
@@ -103,7 +104,8 @@ class AppContainer(val app: Application) {
                 if (s.engineMode == EngineMode.EMBEDDED_NATIVE && s.mcpSubagentEnabled) {
                     embeddedLlama.routeMcpCategories(goal, foldedIndex, availableIds, lang)
                 } else null
-            }
+            },
+            contextUsageCallback = { snap -> contextUsageBridge(snap) }
         )
     }
 

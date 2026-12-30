@@ -110,7 +110,9 @@ data class UiState(
     val hasContactsPerm: Boolean = false,
     // v2.3 Charging-Only Job Queue
     val queuedJobs: List<de.androaiagent.app.data.QueuedJobItem> = emptyList(),
-    val isRunningJobQueue: Boolean = false
+    val isRunningJobQueue: Boolean = false,
+    // v3.0.2 Live Context Window & Dynamic Turn State
+    val contextUsage: de.androaiagent.app.core.agent.ContextUsageSnapshot = de.androaiagent.app.core.agent.ContextUsageSnapshot()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -128,7 +130,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settings = loaded,
                 locked = loaded.biometricAppLock,
                 ftsMode = container.db.ftsTableType,
-                nativeAvailable = NativeLlamaBridge.isNativeAvailable
+                nativeAvailable = NativeLlamaBridge.isNativeAvailable,
+                contextUsage = de.androaiagent.app.core.agent.ContextUsageSnapshot(
+                    maxTokens = container.agentEngine.effectiveContextBudget(loaded),
+                    maxSteps = loaded.maxSteps
+                )
             )
         }
 
@@ -151,6 +157,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         container.mcpStatsBridge = { stats ->
             _state.update { it.copy(mcpStats = stats) }
+        }
+        container.contextUsageBridge = { snap ->
+            _state.update { it.copy(contextUsage = snap) }
         }
         refreshMcpAndPermissions()
 
@@ -643,14 +652,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeApprovalDeferred?.complete(ApprovalDecision(approved, parsedArgs))
     }
 
-    fun resumeTask(taskId: String? = null) {
+    fun resumeTask(taskId: String? = null, extraTurns: Int = 0) {
         if (_state.value.isBusy) return
-        _state.update { it.copy(isBusy = true, liveStatus = "Resuming…") }
+        _state.update { it.copy(isBusy = true, liveStatus = if (extraTurns > 0) "Fortsetzen (+$extraTurns Turns)…" else "Resuming…") }
         viewModelScope.launch(Dispatchers.IO) {
-            val resp = container.agentEngine.resumeTask(taskId)
-            container.repos.chat.append("assistant", resp.reply, resp.trace.map { it.message })
-            _state.update { it.copy(isBusy = false, liveStatus = "") }
-            refreshAll()
+            try {
+                val resp = container.agentEngine.resumeTask(taskId, extraSteps = extraTurns)
+                container.repos.chat.append("assistant", resp.reply, resp.trace.map { it.message })
+            } finally {
+                _state.update { it.copy(isBusy = false, liveStatus = "", streamingText = "") }
+                refreshAll()
+            }
         }
     }
 
@@ -846,7 +858,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSettings(transform: (AgentSettings) -> AgentSettings) {
         val next = transform(_state.value.settings)
         container.settingsStore.save(next)
-        _state.update { it.copy(settings = container.settingsStore.load()) }
+        val reloaded = container.settingsStore.load()
+        _state.update {
+            it.copy(
+                settings = reloaded,
+                contextUsage = it.contextUsage.copy(
+                    maxTokens = container.agentEngine.effectiveContextBudget(reloaded),
+                    maxSteps = if (it.isBusy) maxOf(it.contextUsage.maxSteps, reloaded.maxSteps) else reloaded.maxSteps
+                )
+            )
+        }
+    }
+
+    fun setMaxSteps(steps: Int) {
+        val clamped = steps.coerceIn(1, 200)
+        updateSettings { it.copy(maxSteps = clamped) }
+        val liveMax = container.agentEngine.setLiveMaxSteps(clamped)
+        _state.update {
+            it.copy(contextUsage = it.contextUsage.copy(maxSteps = if (it.isBusy) liveMax else clamped))
+        }
+        toast("Max. Agent-Turns: $clamped")
+    }
+
+    fun extendActiveTurns(delta: Int) {
+        val newMax = container.agentEngine.extendActiveTurns(delta)
+        _state.update {
+            it.copy(contextUsage = it.contextUsage.copy(maxSteps = newMax))
+        }
+        toast("+$delta Turns → aktives Limit: $newMax")
     }
 
     fun saveApiKey(rawKey: String) {

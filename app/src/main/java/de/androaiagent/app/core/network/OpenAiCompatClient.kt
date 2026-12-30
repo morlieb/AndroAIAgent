@@ -29,7 +29,9 @@ data class CompletionResult(
     val finishReason: String = "stop",
     val model: String = "",
     val tokensPerSec: Double = 0.0,
-    val elapsedMs: Long = 0L
+    val elapsedMs: Long = 0L,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0
 )
 
 interface LlmClient {
@@ -54,7 +56,8 @@ internal data class ParsedSseOutput(
     val finishReason: String,
     val model: String,
     val usageTokens: Int,
-    val chunks: Int
+    val chunks: Int,
+    val promptTokens: Int = 0
 )
 
 /**
@@ -167,6 +170,7 @@ class OpenAiCompatClient(
             var finish = "stop"
             var model = ""
             var usageTokens = 0
+            var promptTokens = 0
             var chunks = 0
 
             for (line in lines) {
@@ -181,8 +185,9 @@ class OpenAiCompatClient(
                     continue
                 }
                 safeOptText(evt, "model").takeIf { it.isNotBlank() }?.let { model = it }
-                evt.optJSONObject("usage")?.optInt("completion_tokens", 0)?.let {
-                    if (it > 0) usageTokens = it
+                evt.optJSONObject("usage")?.let { u ->
+                    u.optInt("completion_tokens", 0).let { if (it > 0) usageTokens = it }
+                    u.optInt("prompt_tokens", 0).let { if (it > 0) promptTokens = it }
                 }
                 val choice = evt.optJSONArray("choices")?.optJSONObject(0) ?: continue
                 safeOptText(choice, "finish_reason").takeIf { it.isNotBlank() }?.let { finish = it }
@@ -200,7 +205,7 @@ class OpenAiCompatClient(
                     chunks++
                 }
             }
-            return ParsedSseOutput(contentBuf.toString(), reasonBuf.toString(), finish, model, usageTokens, chunks)
+            return ParsedSseOutput(contentBuf.toString(), reasonBuf.toString(), finish, model, usageTokens, chunks, promptTokens)
         }
     }
 
@@ -392,12 +397,14 @@ class OpenAiCompatClient(
         val reasoning = safeOptText(msg, "reasoning_content").ifEmpty { safeOptText(msg, "reasoning") }
         val finish = safeOptText(choice, "finish_reason").ifBlank { "stop" }
         val model = safeOptText(root, "model")
-        val compTokens = root.optJSONObject("usage")?.optInt("completion_tokens", 0) ?: 0
+        val usage = root.optJSONObject("usage")
+        val promptTokens = usage?.optInt("prompt_tokens", 0) ?: 0
+        val compTokens = usage?.optInt("completion_tokens", 0) ?: 0
         val elapsedMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(1L)
         val tokensEst = if (compTokens > 0) compTokens else maxOf(1, content.length / 4)
         val tps = tokensEst / (elapsedMs / 1000.0)
         if (content.isNotEmpty()) onToken?.invoke(content)
-        return CompletionResult(content, reasoning, finish, model, tps, elapsedMs)
+        return CompletionResult(content, reasoning, finish, model, tps, elapsedMs, promptTokens, compTokens)
     }
 
     private fun readSse(conn: HttpURLConnection, startedNanos: Long, onToken: ((String) -> Unit)?): CompletionResult {
@@ -407,7 +414,10 @@ class OpenAiCompatClient(
         val elapsedMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(1L)
         val tokensEst = if (parsed.usageTokens > 0) parsed.usageTokens else maxOf(parsed.chunks, parsed.content.length / 4)
         val tps = if (parsed.content.isNotEmpty() || parsed.reasoning.isNotEmpty()) tokensEst / (elapsedMs / 1000.0) else 0.0
-        return CompletionResult(parsed.content, parsed.reasoning, parsed.finishReason, parsed.model, tps, elapsedMs)
+        return CompletionResult(
+            parsed.content, parsed.reasoning, parsed.finishReason, parsed.model, tps, elapsedMs,
+            promptTokens = parsed.promptTokens, completionTokens = parsed.usageTokens
+        )
     }
 }
 

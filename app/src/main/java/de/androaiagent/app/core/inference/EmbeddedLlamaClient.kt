@@ -319,12 +319,16 @@ class EmbeddedLlamaClient(
             if (effBw > 0.0) lastEffBwGbS = effBw
             lastPrefixReused = obj.optInt("prefix_reused", 0)
             val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+            val promptToks = obj.optInt("prompt_tokens", obj.optInt("n_prompt", 0))
+            val compToks = obj.optInt("completion_tokens", obj.optInt("n_gen", 0))
             CompletionResult(
                 content = content,
                 finishReason = obj.optString("finish_reason", "stop"),
                 model = active.displayName,
                 tokensPerSec = decodeTps,
-                elapsedMs = elapsedMs
+                elapsedMs = elapsedMs,
+                promptTokens = promptToks,
+                completionTokens = compToks
             )
         }
     }
