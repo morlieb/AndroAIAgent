@@ -182,10 +182,13 @@ object SchemaProtocol {
             }
 
             val parsed = obj ?: continue
-            val action = parsed.optString("action")
-                .ifBlank { parsed.optString("name") }
-                .ifBlank { parsed.optString("tool") }
-                .trim()
+            val usedActionKey = when {
+                parsed.optString("action").isNotBlank() -> "action"
+                parsed.optString("name").isNotBlank() -> "name"
+                parsed.optString("tool").isNotBlank() -> "tool"
+                else -> ""
+            }
+            val action = if (usedActionKey.isNotEmpty()) parsed.optString(usedActionKey).trim() else ""
             val message = parsed.optString("message")
                 .ifBlank { parsed.optString("text") }
                 .ifBlank { parsed.optString("answer") }
@@ -195,6 +198,8 @@ object SchemaProtocol {
                 continue
             }
 
+            val allowedKeys = toolParamMap[action]
+            val metaKeys = setOf("action", "name", "tool", "message", "text", "answer")
             val rawArgs = linkedMapOf<String, Any?>()
             val nested = parsed.optJSONObject("args") ?: parsed.optJSONObject("arguments")
             if (nested != null) {
@@ -208,13 +213,13 @@ object SchemaProtocol {
                 val keys = parsed.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    if (k in setOf("action", "name", "tool", "message", "text", "answer")) continue
+                    if (k == usedActionKey) continue
+                    if (k in metaKeys && (action == "final_answer" || allowedKeys == null || k !in allowedKeys)) continue
                     val v = parsed.opt(k)
                     if (v !== JSONObject.NULL) rawArgs[k] = v
                 }
             }
 
-            val allowedKeys = toolParamMap[action]
             val filtered = if (action in validSet && allowedKeys != null) {
                 rawArgs.filterKeys { it in allowedKeys }
             } else {

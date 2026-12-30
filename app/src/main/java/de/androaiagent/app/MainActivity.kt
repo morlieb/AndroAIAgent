@@ -34,6 +34,7 @@ import androidx.fragment.app.FragmentActivity
 import de.androaiagent.app.core.config.EngineMode
 import de.androaiagent.app.core.security.BiometricGate
 import de.androaiagent.app.ui.*
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : FragmentActivity() {
@@ -155,6 +156,10 @@ class MainActivity : FragmentActivity() {
                 } else {
                     var selectedTab by remember { mutableIntStateOf(0) }
                     var systemSection by remember { mutableIntStateOf(0) }
+                    val drawerState = rememberDrawerState(DrawerValue.Closed)
+                    val scope = rememberCoroutineScope()
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
                     state.pendingApproval?.let { req ->
                         ApprovalBottomSheet(req) { approved, edited ->
@@ -162,8 +167,32 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        gesturesEnabled = (selectedTab == 0),
+                        drawerContent = {
+                            ChatSessionsDrawer(
+                                sessions = state.chatSessions,
+                                activeSessionId = state.activeSessionId,
+                                onSelectSession = { sid ->
+                                    vm.selectChatSession(sid)
+                                    selectedTab = 0
+                                    scope.launch { drawerState.close() }
+                                },
+                                onNewChat = {
+                                    vm.createNewChat()
+                                    selectedTab = 0
+                                    scope.launch { drawerState.close() }
+                                },
+                                onRenameSession = { sid, title -> vm.renameChatSession(sid, title) },
+                                onTogglePinSession = { sid -> vm.togglePinChatSession(sid) },
+                                onDeleteSession = { sid -> vm.deleteChatSession(sid) }
+                            )
+                        }
+                    ) {
                     Scaffold(
                         containerColor = AmoledColors.Background,
+                        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
                         snackbarHost = {
                             SnackbarHost(snackbarHostState) { data ->
                                 Snackbar(
@@ -182,14 +211,24 @@ class MainActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .statusBarsPadding()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        IconButton(
+                                            onClick = { scope.launch { drawerState.open() } },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Menu,
+                                                contentDescription = "Chats öffnen",
+                                                tint = AmoledColors.TextPrimary
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                                             Text(
                                                 "AndroAIAgent",
-                                                fontSize = 17.sp,
+                                                fontSize = 16.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = AmoledColors.TextPrimary
                                             )
@@ -213,7 +252,20 @@ class MainActivity : FragmentActivity() {
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (selectedTab == 0) {
+                                                IconButton(
+                                                    onClick = { vm.createNewChat() },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.AddComment,
+                                                        contentDescription = "Neuer Chat",
+                                                        tint = AmoledColors.Cyan,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
+                                            }
                                             if (state.settings.progressiveMcpEnabled && state.mcpStats.savingsPercent > 0) {
                                                 Box(modifier = Modifier.clickable {
                                                     selectedTab = 4
@@ -239,36 +291,38 @@ class MainActivity : FragmentActivity() {
                             }
                         },
                         bottomBar = {
-                            Surface(
-                                color = AmoledColors.Surface,
-                                tonalElevation = 4.dp,
-                                border = androidx.compose.foundation.BorderStroke(0.5.dp, AmoledColors.Border)
-                            ) {
-                                NavigationBar(
-                                    containerColor = AmoledColors.Surface,
-                                    tonalElevation = 0.dp
+                            if (!imeVisible) {
+                                Surface(
+                                    color = AmoledColors.Surface,
+                                    tonalElevation = 4.dp,
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, AmoledColors.Border)
                                 ) {
-                                    val items = listOf(
-                                        Triple("Chat", Icons.Default.AutoAwesome, 0),
-                                        Triple("Plan", Icons.AutoMirrored.Filled.EventNote, 1),
-                                        Triple("Docs", Icons.Default.Description, 2),
-                                        Triple("Modelle", Icons.Default.Memory, 3),
-                                        Triple("System", Icons.Default.Tune, 4)
-                                    )
-                                    items.forEach { (label, icon, idx) ->
-                                        NavigationBarItem(
-                                            selected = selectedTab == idx,
-                                            onClick = { selectedTab = idx },
-                                            icon = { Icon(icon, contentDescription = label) },
-                                            label = { Text(label, fontSize = 11.sp, fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal) },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = AmoledColors.Cyan,
-                                                selectedTextColor = AmoledColors.Cyan,
-                                                indicatorColor = AmoledColors.Cyan.copy(alpha = 0.14f),
-                                                unselectedIconColor = AmoledColors.TextMuted,
-                                                unselectedTextColor = AmoledColors.TextMuted
-                                            )
+                                    NavigationBar(
+                                        containerColor = AmoledColors.Surface,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        val items = listOf(
+                                            Triple("Chat", Icons.Default.AutoAwesome, 0),
+                                            Triple("Plan", Icons.AutoMirrored.Filled.EventNote, 1),
+                                            Triple("Docs", Icons.Default.Description, 2),
+                                            Triple("Modelle", Icons.Default.Memory, 3),
+                                            Triple("System", Icons.Default.Tune, 4)
                                         )
+                                        items.forEach { (label, icon, idx) ->
+                                            NavigationBarItem(
+                                                selected = selectedTab == idx,
+                                                onClick = { selectedTab = idx },
+                                                icon = { Icon(icon, contentDescription = label) },
+                                                label = { Text(label, fontSize = 11.sp, fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = AmoledColors.Cyan,
+                                                    selectedTextColor = AmoledColors.Cyan,
+                                                    indicatorColor = AmoledColors.Cyan.copy(alpha = 0.14f),
+                                                    unselectedIconColor = AmoledColors.TextMuted,
+                                                    unselectedTextColor = AmoledColors.TextMuted
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -279,6 +333,8 @@ class MainActivity : FragmentActivity() {
                                 .fillMaxSize()
                                 .background(AmoledColors.Background)
                                 .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .imePadding()
                         ) {
                             androidx.compose.animation.Crossfade(targetState = selectedTab, label = "tabFade") { tab ->
                             when (tab) {
@@ -292,7 +348,8 @@ class MainActivity : FragmentActivity() {
                                         }
                                         runCatching { voiceLauncher.launch(intent) }
                                     },
-                                    onOpenModels = { selectedTab = 3 }
+                                    onOpenModels = { selectedTab = 3 },
+                                    onOpenDrawer = { scope.launch { drawerState.open() } }
                                 )
                                 1 -> PlanTab(
                                     state = state,
@@ -347,6 +404,7 @@ class MainActivity : FragmentActivity() {
                             }
                             }
                         }
+                    }
                     }
                 }
             }

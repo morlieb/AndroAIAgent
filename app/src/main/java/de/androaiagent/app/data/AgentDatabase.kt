@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class AgentDatabase(context: Context) :
-    SQLiteOpenHelper(context, "androaiagent_agent_pro.db", null, 3) {
+    SQLiteOpenHelper(context, "androaiagent_agent_pro.db", null, 4) {
 
     @Volatile var ftsTableType: String = "none" // "fts5" | "fts4" | "none"
         private set
@@ -192,14 +192,31 @@ class AgentDatabase(context: Context) :
         """.trimIndent())
 
         db.execSQL("""
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                model_hint TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )
+        """.trimIndent())
+
+        db.execSQL("""
             CREATE TABLE IF NOT EXISTS chat_messages (
                 id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL DEFAULT 'default',
                 role TEXT NOT NULL,
                 text TEXT NOT NULL,
                 trace_json TEXT NOT NULL DEFAULT '[]',
                 created_at_ms INTEGER NOT NULL
             )
         """.trimIndent())
+
+        try {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at_ms)")
+        } catch (_: Exception) {
+        }
 
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS local_models (
@@ -236,11 +253,57 @@ class AgentDatabase(context: Context) :
         """.trimIndent())
 
         ensureFtsTables(db)
+        ensureChatSessionSchema(db)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         if (ftsTableType == "none") ensureFtsTables(db)
+        ensureChatSessionSchema(db)
+    }
+
+    private fun ensureChatSessionSchema(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                model_hint TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )
+        """.trimIndent())
+
+        var hasSessionCol = false
+        db.rawQuery("PRAGMA table_info(chat_messages)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx) == "session_id") {
+                    hasSessionCol = true
+                    break
+                }
+            }
+        }
+        if (!hasSessionCol) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at_ms)")
+
+        val hasAnySession = db.rawQuery("SELECT COUNT(*) FROM chat_sessions", null).use { c ->
+            if (c.moveToFirst()) c.getLong(0) > 0L else false
+        }
+        if (!hasAnySession) {
+            val now = System.currentTimeMillis()
+            val cv = android.content.ContentValues().apply {
+                put("id", "default")
+                put("title", "Hauptchat")
+                put("pinned", 0)
+                put("model_hint", "")
+                put("created_at_ms", now)
+                put("updated_at_ms", now)
+            }
+            db.insertWithOnConflict("chat_sessions", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        }
     }
 
     private fun ensureFtsTables(db: SQLiteDatabase) {
@@ -263,6 +326,7 @@ class AgentDatabase(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        ensureChatSessionSchema(db)
     }
 
     fun exportAllJson(): String {

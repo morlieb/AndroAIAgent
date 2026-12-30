@@ -449,4 +449,167 @@ class HardeningAndCoreTests {
             assertEquals(25, savedTasks["t1"]?.maxSteps)
         }
     }
+
+    @Test
+    fun testSchemaProtocolPreservesToolParamsNamedMessageTextName() {
+        val paramMap = mapOf(
+            "android_notify" to setOf("title", "message"),
+            "android_speak" to setOf("text"),
+            "android_clipboard_write" to setOf("text"),
+            "prepare_sms" to setOf("phone", "text"),
+            "create_cron" to setOf("name", "schedule", "action_type"),
+            "create_habit" to setOf("name", "frequency"),
+            "media_control" to setOf("command")
+        )
+        val valid = paramMap.keys
+
+        val notify = SchemaProtocol.parseModelAction(
+            """{"action":"android_notify","title":"Test","message":"Hallo Welt"}""",
+            valid, paramMap
+        )
+        assertEquals("android_notify", notify.action)
+        assertEquals("Test", notify.args["title"])
+        assertEquals("Hallo Welt", notify.args["message"])
+
+        val speak = SchemaProtocol.parseModelAction(
+            """{"action":"android_speak","text":"Guten Abend"}""",
+            valid, paramMap
+        )
+        assertEquals("Guten Abend", speak.args["text"])
+
+        val sms = SchemaProtocol.parseModelAction(
+            """{"action":"prepare_sms","phone":"+49123","text":"Bin gleich da"}""",
+            valid, paramMap
+        )
+        assertEquals("+49123", sms.args["phone"])
+        assertEquals("Bin gleich da", sms.args["text"])
+
+        val cron = SchemaProtocol.parseModelAction(
+            """{"action":"create_cron","name":"Morning","schedule":"@morning","action_type":"briefing"}""",
+            valid, paramMap
+        )
+        assertEquals("Morning", cron.args["name"])
+
+        val habit = SchemaProtocol.parseModelAction(
+            """{"action":"create_habit","name":"Wasser","frequency":"daily"}""",
+            valid, paramMap
+        )
+        assertEquals("Wasser", habit.args["name"])
+
+        // media_control schema must keep action="media_control" discriminator separate from command enum
+        val mediaSpec = ToolSpec(
+            name = "media_control",
+            category = "device",
+            permission = PermissionLevel.CONFIRM_REQUIRED,
+            descriptionDe = "",
+            descriptionEn = "",
+            params = listOf(ToolParam("command", "string", required = true, enumValues = listOf("play_pause", "play", "pause", "next", "previous"))),
+            keywordsDe = emptyList(),
+            keywordsEn = emptyList(),
+            handler = { _, _ -> ToolResult(true, "ok") }
+        )
+        val rf = SchemaProtocol.buildActionResponseFormat(listOf(mediaSpec))
+        val variant = rf.getJSONObject("json_schema").getJSONObject("schema").getJSONArray("oneOf").getJSONObject(1)
+        val props = variant.getJSONObject("properties")
+        assertEquals("media_control", props.getJSONObject("action").getString("const"))
+        assertTrue(props.has("command"))
+
+        // final_answer still keeps message in .message, not args
+        val fa = SchemaProtocol.parseModelAction(
+            """{"action":"final_answer","message":"Alles erledigt"}""",
+            valid, paramMap
+        )
+        assertEquals("final_answer", fa.action)
+        assertEquals("Alles erledigt", fa.message)
+        assertTrue(fa.args.isEmpty())
+    }
+
+    @Test
+    fun testLoopBreakerAllowsRetryAfterValidationErrorAndReadAfterWrite() {
+        var failFirstNotify = true
+        var notifyCalls = 0
+        var listCalls = 0
+        val registry = ToolRegistry()
+        registry.register(
+            ToolSpec(
+                name = "android_notify",
+                category = "android",
+                permission = PermissionLevel.CONFIRM_REQUIRED,
+                descriptionDe = "", descriptionEn = "",
+                params = listOf(ToolParam("title", "string", required = true), ToolParam("message", "string", required = true)),
+                keywordsDe = emptyList(), keywordsEn = emptyList(),
+                handler = { args, _ ->
+                    notifyCalls++
+                    if (failFirstNotify) {
+                        failFirstNotify = false
+                        ToolResult(false, "transient error")
+                    } else {
+                        ToolResult(true, "sent:${args["message"]}")
+                    }
+                }
+            )
+        )
+        registry.register(
+            ToolSpec(
+                name = "list_notes",
+                category = "notes",
+                permission = PermissionLevel.READ_ONLY,
+                descriptionDe = "", descriptionEn = "",
+                params = emptyList(),
+                keywordsDe = emptyList(), keywordsEn = emptyList(),
+                handler = { _, _ ->
+                    listCalls++
+                    ToolResult(true, "count=$listCalls")
+                }
+            )
+        )
+
+        val steps = mutableListOf(
+            """{"action":"android_notify","title":"T","message":"Hi"}""", // 1: fails transiently
+            """{"action":"android_notify","title":"T","message":"Hi"}""", // 2: retry MUST be allowed -> succeeds!
+            """{"action":"list_notes"}""",                                // 3: read #1 succeeds
+            """{"action":"android_notify","title":"T","message":"Hi2"}""",// 4: write succeeds -> clears read-only seen sigs
+            """{"action":"list_notes"}""",                                // 5: read #2 MUST be allowed!
+            """{"action":"final_answer","message":"OK"}"""
+        )
+        val hooks = object : AgentPersistenceHooks {
+            override fun getIdempotency(executionId: String): ToolResult? = null
+            override fun putIdempotency(executionId: String, toolName: String, result: ToolResult) {}
+            override fun logAudit(
+                sessionId: String, userPrompt: String, model: String, toolName: String,
+                argsJson: String, policyDecision: String, approved: Boolean, resultSummary: String, undoId: String?
+            ) {}
+            override fun createTask(goal: String, lang: String, maxSteps: Int): SavedTaskState =
+                SavedTaskState("t2", goal, lang, "running", 0, maxSteps, "{}", "", "", 0L)
+            override fun saveTask(taskId: String, status: String, step: Int, stateJson: String, lastReply: String, error: String) {}
+            override fun getTask(taskId: String): SavedTaskState? = null
+            override fun getLatestPausedTask(): SavedTaskState? = null
+        }
+        val fakeClient = object : de.androaiagent.app.core.network.LlmClient {
+            var idx = 0
+            override suspend fun listModels(): List<String> = listOf("mock")
+            override suspend fun chatCompletion(
+                messages: List<Pair<String, String>>, model: String?, maxTokens: Int, temperature: Double,
+                stop: List<String>, responseFormat: org.json.JSONObject?, enableThinking: Boolean, stream: Boolean,
+                onToken: ((String) -> Unit)?, onRetry: ((String, Int, Int) -> Unit)?
+            ): de.androaiagent.app.core.network.CompletionResult {
+                val out = steps.getOrElse(idx++) { """{"action":"final_answer","message":"done"}""" }
+                return de.androaiagent.app.core.network.CompletionResult(out, finishReason = "stop", model = "mock")
+            }
+        }
+        val engine = AgentEngine(
+            registry = registry,
+            policy = PolicyEngine(offlineOnly = false, hitlMode = HitlMode.AUTO),
+            settingsProvider = { AgentSettings(engineMode = EngineMode.EXTERNAL_OPENAI_API, maxSteps = 10, progressiveMcpEnabled = false, hitlMode = HitlMode.AUTO) },
+            llmClientProvider = { fakeClient },
+            telemetryProvider = { DeviceTelemetry(batteryPercent = 80, temperatureC = 32.0) },
+            hooks = hooks
+        )
+        kotlinx.coroutines.runBlocking {
+            val res = engine.runTurn("teste notify und list_notes")
+            assertEquals("OK", res.reply)
+            assertEquals("Retry after transient failure must execute twice + 1 new write", 3, notifyCalls)
+            assertEquals("READ_ONLY tool must run again after a write succeeded", 2, listCalls)
+        }
+    }
 }

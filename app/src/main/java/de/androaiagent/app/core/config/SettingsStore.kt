@@ -54,7 +54,9 @@ data class AgentSettings(
     val deviceControlAllowed: Boolean = true,
     // v2.4 Isolated seq_id=1 MCP-Decider & Ephemeral Menu Pruning
     val mcpSubagentEnabled: Boolean = true,
-    val ephemeralMcpPruning: Boolean = true
+    val ephemeralMcpPruning: Boolean = true,
+    // v3.1 Hermes-style multi-chat sessions
+    val activeSessionId: String = "default"
 )
 
 class SettingsStore(context: Context) {
@@ -113,7 +115,8 @@ class SettingsStore(context: Context) {
             notifMaskSensitive = prefs.getBoolean("notifMaskSensitive", true),
             deviceControlAllowed = prefs.getBoolean("deviceControlAllowed", true),
             mcpSubagentEnabled = prefs.getBoolean("mcpSubagentEnabled", true),
-            ephemeralMcpPruning = prefs.getBoolean("ephemeralMcpPruning", true)
+            ephemeralMcpPruning = prefs.getBoolean("ephemeralMcpPruning", true),
+            activeSessionId = prefs.getString("activeSessionId", "default")?.ifBlank { "default" } ?: "default"
         )
     }
 
@@ -157,6 +160,7 @@ class SettingsStore(context: Context) {
             .putBoolean("deviceControlAllowed", settings.deviceControlAllowed)
             .putBoolean("mcpSubagentEnabled", settings.mcpSubagentEnabled)
             .putBoolean("ephemeralMcpPruning", settings.ephemeralMcpPruning)
+            .putString("activeSessionId", settings.activeSessionId.ifBlank { "default" })
             .apply()
     }
 

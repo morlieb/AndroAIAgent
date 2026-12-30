@@ -165,6 +165,28 @@ class AgentEngine(
         )
     }
 
+    fun loadConversationHistory(pairs: List<Pair<String, String>>) {
+        history.clear()
+        pairs.takeLast(12).forEach { (role, text) ->
+            val safeRole = if (role == "assistant") "assistant" else "user"
+            history.add(safeRole to text)
+        }
+        stateSummary = JSONObject().put("goal", "").put("done", JSONArray()).put("facts", JSONArray())
+        val s = settingsProvider()
+        val est = if (history.isEmpty()) 0 else estimateTokens(history)
+        contextUsageCallback(
+            ContextUsageSnapshot(
+                usedTokens = est,
+                maxTokens = effectiveContextBudget(s),
+                promptTokens = est,
+                completionTokens = 0,
+                isExactFromApi = false,
+                currentStep = 0,
+                maxSteps = s.maxSteps
+            )
+        )
+    }
+
     private fun resolveLang(prompt: String, configuredLang: String): String {
         val eff = if (configuredLang == "de" || configuredLang == "en") configuredLang
         else I18n.detectLanguage(prompt, lastLang)
@@ -655,6 +677,8 @@ class AgentEngine(
         }
 
         var emptyMcpOpenCount = 0
+        val failedSigCounts = mutableMapOf<String, Int>()
+        val readOnlySucceededSigs = mutableSetOf<String>()
         var compactedCount = 0
         var currentMax = maxSteps.coerceIn(startStep, 200)
         liveMaxStepsOverride.set(0)
@@ -907,8 +931,13 @@ class AgentEngine(
             }
 
             val sig = canonicalSignature(parsed.action, parsed.args)
-            if (!seenCallsInit.add(sig)) {
-                val guardMsg = I18n.t(lang, "loop_breaker", "tool" to parsed.action)
+            val failCount = failedSigCounts[sig] ?: 0
+            if (sig in seenCallsInit || failCount >= 2) {
+                val baseGuard = I18n.t(lang, "loop_breaker", "tool" to parsed.action)
+                val guardMsg = if (failCount >= 2) {
+                    if (lang == "en") "$baseGuard (failed twice with identical params — change parameters or choose another action)."
+                    else "$baseGuard (2× mit identischen Parametern fehlgeschlagen — ändere Parameter oder wähle eine andere Aktion)."
+                } else baseGuard
                 emit(trace, "loop_breaker", guardMsg)
                 hooks.logAudit(sessionId, userPrompt, lastModel, parsed.action, parsed.args.toString(), "LOOP_BREAKER_BLOCKED", false, guardMsg, null)
                 working.add("assistant" to JSONObject().put("action", parsed.action).toString())
@@ -924,6 +953,20 @@ class AgentEngine(
             if (!execOk && code == "PAUSED_APPROVAL") {
                 hooks.saveTask(taskId, "paused_waiting_approval", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = res.summary)
                 return AgentResponse(res.summary, lang, false, lastModel, step - 1, trace, paused = true, taskId = taskId)
+            }
+            if (execOk && res.ok) {
+                failedSigCounts.remove(sig)
+                seenCallsInit.add(sig)
+                val spec = registry.get(parsed.action)
+                if (spec?.permission == de.androaiagent.app.core.security.PermissionLevel.READ_ONLY) {
+                    readOnlySucceededSigs.add(sig)
+                } else if (spec != null) {
+                    // A state-changing write succeeded: allow fresh read-only checks afterward
+                    seenCallsInit.removeAll(readOnlySucceededSigs)
+                    readOnlySucceededSigs.clear()
+                }
+            } else if (code != "USER_REJECTED") {
+                failedSigCounts[sig] = failCount + 1
             }
             if (res.tainted) tainted = true
 

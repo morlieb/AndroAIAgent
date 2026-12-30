@@ -111,12 +111,24 @@ data class MemoryItem(
     val updatedAtMs: Long
 )
 
+data class ChatSessionItem(
+    val id: String,
+    val title: String,
+    val pinned: Boolean,
+    val modelHint: String,
+    val preview: String,
+    val messageCount: Int,
+    val createdAtMs: Long,
+    val updatedAtMs: Long
+)
+
 data class ChatMessageItem(
     val id: String,
     val role: String,
     val text: String,
     val trace: List<String>,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val sessionId: String = "default"
 )
 
 class AuditRepository(private val dbHelper: AgentDatabase) {
@@ -1129,9 +1141,139 @@ class MemoryRepository(private val dbHelper: AgentDatabase, private val undo: Un
 }
 
 class ChatRepository(private val dbHelper: AgentDatabase) {
-    fun append(role: String, text: String, trace: List<String> = emptyList()) {
+    fun ensureDefaultSession(): ChatSessionItem {
+        val existing = listSessions()
+        if (existing.isNotEmpty()) return existing.first()
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("id", "default")
+            put("title", "Hauptchat")
+            put("pinned", 0)
+            put("model_hint", "")
+            put("created_at_ms", now)
+            put("updated_at_ms", now)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("chat_sessions", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
+        return ChatSessionItem("default", "Hauptchat", false, "", "", 0, now, now)
+    }
+
+    fun listSessions(): List<ChatSessionItem> {
+        val db = dbHelper.readableDatabase
+        val out = mutableListOf<ChatSessionItem>()
+        db.rawQuery(
+            """
+            SELECT s.id, s.title, s.pinned, s.model_hint, s.created_at_ms, s.updated_at_ms,
+                   (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS msg_count,
+                   (SELECT m.text FROM chat_messages m WHERE m.session_id = s.id ORDER BY m.created_at_ms DESC LIMIT 1) AS last_text
+            FROM chat_sessions s
+            ORDER BY s.pinned DESC, s.updated_at_ms DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rawPreview = c.getString(c.getColumnIndexOrThrow("last_text")) ?: ""
+                val cleanPreview = rawPreview.replace('\n', ' ').trim().take(72)
+                out.add(
+                    ChatSessionItem(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        title = c.getString(c.getColumnIndexOrThrow("title")),
+                        pinned = c.getInt(c.getColumnIndexOrThrow("pinned")) != 0,
+                        modelHint = c.getString(c.getColumnIndexOrThrow("model_hint")),
+                        preview = cleanPreview,
+                        messageCount = c.getInt(c.getColumnIndexOrThrow("msg_count")),
+                        createdAtMs = c.getLong(c.getColumnIndexOrThrow("created_at_ms")),
+                        updatedAtMs = c.getLong(c.getColumnIndexOrThrow("updated_at_ms"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun createSession(title: String = "Neuer Chat", modelHint: String = ""): ChatSessionItem {
+        val id = UUID.randomUUID().toString().take(8)
+        val now = System.currentTimeMillis()
+        val safeTitle = title.trim().ifBlank { "Neuer Chat" }.take(60)
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("title", safeTitle)
+            put("pinned", 0)
+            put("model_hint", modelHint.take(60))
+            put("created_at_ms", now)
+            put("updated_at_ms", now)
+        }
+        dbHelper.writableDatabase.insert("chat_sessions", null, cv)
+        return ChatSessionItem(id, safeTitle, false, modelHint.take(60), "", 0, now, now)
+    }
+
+    fun renameSession(sessionId: String, title: String) {
+        val safe = title.trim().ifBlank { "Chat" }.take(60)
+        val cv = ContentValues().apply {
+            put("title", safe)
+            put("updated_at_ms", System.currentTimeMillis())
+        }
+        dbHelper.writableDatabase.update("chat_sessions", cv, "id = ?", arrayOf(sessionId))
+    }
+
+    fun togglePinSession(sessionId: String) {
+        val db = dbHelper.writableDatabase
+        val cur = db.rawQuery("SELECT pinned FROM chat_sessions WHERE id = ?", arrayOf(sessionId)).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else return
+        }
+        val cv = ContentValues().apply {
+            put("pinned", if (cur == 0) 1 else 0)
+        }
+        db.update("chat_sessions", cv, "id = ?", arrayOf(sessionId))
+    }
+
+    fun deleteSession(sessionId: String) {
+        val db = dbHelper.writableDatabase
+        db.delete("chat_messages", "session_id = ?", arrayOf(sessionId))
+        db.delete("chat_sessions", "id = ?", arrayOf(sessionId))
+        ensureDefaultSession()
+    }
+
+    fun touchSession(sessionId: String, autoTitleFromPrompt: String? = null, modelHint: String? = null) {
+        val db = dbHelper.writableDatabase
+        val now = System.currentTimeMillis()
+        val row = db.rawQuery(
+            "SELECT title, (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = chat_sessions.id) FROM chat_sessions WHERE id = ?",
+            arrayOf(sessionId)
+        ).use { c -> if (c.moveToFirst()) c.getString(0) to c.getInt(1) else null }
+
+        if (row == null) {
+            val cv = ContentValues().apply {
+                put("id", sessionId)
+                put("title", autoTitleFromPrompt?.replace('\n', ' ')?.trim()?.take(42)?.ifBlank { "Chat" } ?: "Chat")
+                put("pinned", 0)
+                put("model_hint", modelHint.orEmpty().take(60))
+                put("created_at_ms", now)
+                put("updated_at_ms", now)
+            }
+            db.insertWithOnConflict("chat_sessions", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE)
+            return
+        }
+
+        val (curTitle, msgCount) = row
+        val cv = ContentValues().apply {
+            put("updated_at_ms", now)
+            if (!modelHint.isNullOrBlank()) put("model_hint", modelHint.take(60))
+            val shouldAutoTitle = !autoTitleFromPrompt.isNullOrBlank() &&
+                (curTitle == "Neuer Chat" || (curTitle == "Hauptchat" && msgCount <= 1))
+            if (shouldAutoTitle) {
+                val cleanTitle = autoTitleFromPrompt!!.replace('\n', ' ').trim().take(42)
+                if (cleanTitle.isNotEmpty()) put("title", cleanTitle)
+            }
+        }
+        db.update("chat_sessions", cv, "id = ?", arrayOf(sessionId))
+    }
+
+    fun append(role: String, text: String, trace: List<String> = emptyList(), sessionId: String = "default") {
+        val cleanSession = sessionId.ifBlank { "default" }
+        touchSession(cleanSession, autoTitleFromPrompt = if (role == "user") text else null)
         val cv = ContentValues().apply {
             put("id", UUID.randomUUID().toString().take(10))
+            put("session_id", cleanSession)
             put("role", role)
             put("text", text.take(8000))
             put("trace_json", JSONArray(trace).toString())
@@ -1140,26 +1282,41 @@ class ChatRepository(private val dbHelper: AgentDatabase) {
         dbHelper.writableDatabase.insert("chat_messages", null, cv)
     }
 
-    fun list(limit: Int = 80): List<ChatMessageItem> {
+    fun list(limit: Int = 80, sessionId: String? = null): List<ChatMessageItem> {
         val out = mutableListOf<ChatMessageItem>()
-        dbHelper.readableDatabase.rawQuery("SELECT * FROM chat_messages ORDER BY created_at_ms ASC LIMIT ?", arrayOf(limit.toString())).use { c ->
+        val query = if (sessionId != null) {
+            "SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at_ms ASC LIMIT ?"
+        } else {
+            "SELECT * FROM chat_messages ORDER BY created_at_ms ASC LIMIT ?"
+        }
+        val args = if (sessionId != null) arrayOf(sessionId, limit.toString()) else arrayOf(limit.toString())
+        dbHelper.readableDatabase.rawQuery(query, args).use { c ->
+            val sidIdx = c.getColumnIndex("session_id")
             while (c.moveToNext()) {
                 val arr = runCatching { JSONArray(c.getString(c.getColumnIndexOrThrow("trace_json"))) }.getOrDefault(JSONArray())
                 val tr = (0 until arr.length()).map { arr.optString(it) }
-                out.add(ChatMessageItem(
-                    c.getString(c.getColumnIndexOrThrow("id")),
-                    c.getString(c.getColumnIndexOrThrow("role")),
-                    c.getString(c.getColumnIndexOrThrow("text")),
-                    tr,
-                    c.getLong(c.getColumnIndexOrThrow("created_at_ms"))
-                ))
+                out.add(
+                    ChatMessageItem(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        role = c.getString(c.getColumnIndexOrThrow("role")),
+                        text = c.getString(c.getColumnIndexOrThrow("text")),
+                        trace = tr,
+                        createdAtMs = c.getLong(c.getColumnIndexOrThrow("created_at_ms")),
+                        sessionId = if (sidIdx >= 0) c.getString(sidIdx) ?: "default" else "default"
+                    )
+                )
             }
         }
         return out
     }
 
-    fun clear() {
-        dbHelper.writableDatabase.delete("chat_messages", null, null)
+    fun clear(sessionId: String? = null) {
+        if (sessionId != null) {
+            dbHelper.writableDatabase.delete("chat_messages", "session_id = ?", arrayOf(sessionId))
+            touchSession(sessionId)
+        } else {
+            dbHelper.writableDatabase.delete("chat_messages", null, null)
+        }
     }
 }
 

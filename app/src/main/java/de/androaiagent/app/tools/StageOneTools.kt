@@ -251,14 +251,15 @@ object StageOneTools {
                 descriptionDe = "Steuert Medienwiedergabe (play_pause, play, pause, next, previous).",
                 descriptionEn = "Controls media playback (play_pause, play, pause, next, previous).",
                 params = listOf(
-                    ToolParam("action", "string", required = true, enumValues = listOf("play_pause", "play", "pause", "next", "previous"))
+                    ToolParam("command", "string", required = true, enumValues = listOf("play_pause", "play", "pause", "next", "previous"))
                 ),
                 keywordsDe = listOf("musik", "medien", "pause", "weiter", "zurück", "song"),
                 keywordsEn = listOf("music", "media", "pause", "play", "next", "previous"),
                 handler = { args, _ ->
                     if (!deviceControlAllowedProvider()) ToolResult(false, "Gerätesteuerung ist in den Einstellungen deaktiviert.")
                     else {
-                        val (ok, msg) = device.mediaControl((args["action"] as? String) ?: "play_pause")
+                        val cmd = (args["command"] as? String) ?: (args["action"] as? String) ?: "play_pause"
+                        val (ok, msg) = device.mediaControl(cmd)
                         ToolResult(ok, msg)
                     }
                 }

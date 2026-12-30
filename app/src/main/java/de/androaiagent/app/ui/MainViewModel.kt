@@ -112,7 +112,10 @@ data class UiState(
     val queuedJobs: List<de.androaiagent.app.data.QueuedJobItem> = emptyList(),
     val isRunningJobQueue: Boolean = false,
     // v3.0.2 Live Context Window & Dynamic Turn State
-    val contextUsage: de.androaiagent.app.core.agent.ContextUsageSnapshot = de.androaiagent.app.core.agent.ContextUsageSnapshot()
+    val contextUsage: de.androaiagent.app.core.agent.ContextUsageSnapshot = de.androaiagent.app.core.agent.ContextUsageSnapshot(),
+    // v3.1.0 Hermes-style Multi-Chat Sessions
+    val chatSessions: List<de.androaiagent.app.data.ChatSessionItem> = emptyList(),
+    val activeSessionId: String = "default"
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -227,14 +230,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return if (l == "en") "en" else "de"
     }
 
+    @Volatile private var historyHydrated = false
+
+    private fun currentModelHint(cfg: AgentSettings): String = when (cfg.engineMode) {
+        EngineMode.EXTERNAL_OPENAI_API -> cfg.modelOverride.ifBlank { "cloud" }
+        EngineMode.DEMO_MOCK -> "demo"
+        EngineMode.EMBEDDED_NATIVE -> container.embeddedLlama.loadedModel?.displayName ?: "local"
+    }
+
     fun refreshAll() {
         viewModelScope.launch(Dispatchers.IO) {
             val (ok, count) = container.repos.audit.verifyChain()
             val freeGb = container.modelDownloader.availableStorageBytes() / 1_073_741_824.0
+            val cfg = container.settingsStore.load()
+            container.repos.chat.ensureDefaultSession()
+            val sessions = container.repos.chat.listSessions()
+            val activeId = if (sessions.any { it.id == cfg.activeSessionId }) cfg.activeSessionId
+            else sessions.firstOrNull()?.id ?: "default"
+            if (activeId != cfg.activeSessionId) {
+                container.settingsStore.save(cfg.copy(activeSessionId = activeId))
+            }
+            val sessionMsgs = container.repos.chat.list(120, sessionId = activeId)
+            if (!historyHydrated) {
+                historyHydrated = true
+                container.agentEngine.loadConversationHistory(sessionMsgs.takeLast(12).map { it.role to it.text })
+            }
             _state.update {
                 it.copy(
-                    settings = container.settingsStore.load(),
-                    messages = container.repos.chat.list(100),
+                    settings = cfg.copy(activeSessionId = activeId),
+                    chatSessions = sessions,
+                    activeSessionId = activeId,
+                    messages = sessionMsgs,
                     timers = container.repos.timers.list("active"),
                     notes = container.repos.notes.list(40),
                     todos = container.repos.todos.list("all"),
@@ -599,6 +625,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendMessage(text: String) {
         val prompt = text.trim()
         if (prompt.isEmpty() || _state.value.isBusy) return
+        val sessionId = _state.value.activeSessionId.ifBlank { "default" }
         val shared = _state.value.pendingSharedContext
         _state.update { it.copy(isBusy = true, liveStatus = "…", streamingText = "", pendingSharedContext = null) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -607,11 +634,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AgentForegroundService.startOrUpdate(app, "AndroAIAgent", "Lokale Inferenz läuft…")
             }
             try {
-                container.repos.chat.append("user", if (shared != null) "$prompt\n[Shared UNTRUSTED_DATA: ${shared.take(80)}…]" else prompt)
+                val hint = currentModelHint(_state.value.settings)
+                container.repos.chat.touchSession(sessionId, autoTitleFromPrompt = prompt, modelHint = hint)
+                container.repos.chat.append(
+                    "user",
+                    if (shared != null) "$prompt\n[Shared UNTRUSTED_DATA: ${shared.take(80)}…]" else prompt,
+                    sessionId = sessionId
+                )
                 refreshAll()
                 val resp = container.agentEngine.runTurn(prompt, externalContext = shared)
                 val traceLines = resp.trace.map { it.message }
-                container.repos.chat.append("assistant", resp.reply, traceLines)
+                container.repos.chat.append("assistant", resp.reply, traceLines, sessionId = sessionId)
             } finally {
                 AgentForegroundService.stop(app)
                 _state.update { it.copy(isBusy = false, liveStatus = "", streamingText = "") }
@@ -654,11 +687,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resumeTask(taskId: String? = null, extraTurns: Int = 0) {
         if (_state.value.isBusy) return
+        val sessionId = _state.value.activeSessionId.ifBlank { "default" }
         _state.update { it.copy(isBusy = true, liveStatus = if (extraTurns > 0) "Fortsetzen (+$extraTurns Turns)…" else "Resuming…") }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val resp = container.agentEngine.resumeTask(taskId, extraSteps = extraTurns)
-                container.repos.chat.append("assistant", resp.reply, resp.trace.map { it.message })
+                container.repos.chat.append("assistant", resp.reply, resp.trace.map { it.message }, sessionId = sessionId)
             } finally {
                 _state.update { it.copy(isBusy = false, liveStatus = "", streamingText = "") }
                 refreshAll()
@@ -667,9 +701,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearChat() {
+        if (_state.value.isBusy) return
+        val sessionId = _state.value.activeSessionId.ifBlank { "default" }
         viewModelScope.launch(Dispatchers.IO) {
-            container.repos.chat.clear()
+            container.repos.chat.clear(sessionId = sessionId)
             container.agentEngine.clearHistory()
+            refreshAll()
+        }
+    }
+
+    fun createNewChat(title: String = "Neuer Chat") {
+        if (_state.value.isBusy) {
+            toast("Warte bis die aktuelle Antwort fertig ist.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hint = currentModelHint(_state.value.settings)
+            val created = container.repos.chat.createSession(title = title, modelHint = hint)
+            val updatedCfg = container.settingsStore.load().copy(activeSessionId = created.id)
+            container.settingsStore.save(updatedCfg)
+            container.agentEngine.clearHistory()
+            _state.update {
+                it.copy(
+                    settings = updatedCfg,
+                    activeSessionId = created.id,
+                    messages = emptyList(),
+                    streamingText = "",
+                    liveStatus = ""
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun selectChatSession(sessionId: String) {
+        if (_state.value.isBusy) {
+            toast("Warte bis die aktuelle Antwort fertig ist.")
+            return
+        }
+        if (sessionId == _state.value.activeSessionId) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updatedCfg = container.settingsStore.load().copy(activeSessionId = sessionId)
+            container.settingsStore.save(updatedCfg)
+            val msgs = container.repos.chat.list(120, sessionId = sessionId)
+            container.agentEngine.loadConversationHistory(msgs.takeLast(12).map { it.role to it.text })
+            _state.update {
+                it.copy(
+                    settings = updatedCfg,
+                    activeSessionId = sessionId,
+                    messages = msgs,
+                    streamingText = "",
+                    liveStatus = ""
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun renameChatSession(sessionId: String, newTitle: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.chat.renameSession(sessionId, newTitle)
+            refreshAll()
+        }
+    }
+
+    fun togglePinChatSession(sessionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.chat.togglePinSession(sessionId)
+            refreshAll()
+        }
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        if (_state.value.isBusy && sessionId == _state.value.activeSessionId) {
+            toast("Aktiven Chat während der Antwort nicht löschbar.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.chat.deleteSession(sessionId)
+            val sessions = container.repos.chat.listSessions()
+            val curActive = _state.value.activeSessionId
+            val nextActive = if (curActive == sessionId || sessions.none { it.id == curActive }) {
+                sessions.firstOrNull()?.id ?: "default"
+            } else curActive
+            if (nextActive != curActive) {
+                val updatedCfg = container.settingsStore.load().copy(activeSessionId = nextActive)
+                container.settingsStore.save(updatedCfg)
+                val msgs = container.repos.chat.list(120, sessionId = nextActive)
+                container.agentEngine.loadConversationHistory(msgs.takeLast(12).map { it.role to it.text })
+                _state.update { it.copy(settings = updatedCfg, activeSessionId = nextActive, messages = msgs) }
+            }
             refreshAll()
         }
     }
@@ -687,9 +808,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runDailyBriefing() {
+        val sessionId = _state.value.activeSessionId.ifBlank { "default" }
         viewModelScope.launch(Dispatchers.IO) {
             val brief = container.buildDailyBriefing(activeLang())
-            container.repos.chat.append("assistant", brief, listOf("daily_briefing"))
+            container.repos.chat.append("assistant", brief, listOf("daily_briefing"), sessionId = sessionId)
             refreshAll()
         }
     }

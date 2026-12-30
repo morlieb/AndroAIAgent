@@ -57,15 +57,18 @@ fun ChatTab(
     state: UiState,
     vm: MainViewModel,
     onVoiceInput: () -> Unit,
-    onOpenModels: () -> Unit = {}
+    onOpenModels: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {}
 ) {
     var input by remember { mutableStateOf("") }
     var showTurnConfig by remember { mutableStateOf(false) }
     var customTurnsInput by remember(state.settings.maxSteps) { mutableStateOf(state.settings.maxSteps.toString()) }
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
 
-    LaunchedEffect(state.messages.size, state.streamingText.length, state.isBusy) {
+    LaunchedEffect(state.messages.size, state.streamingText.length, state.isBusy, imeBottom, state.activeSessionId) {
         val total = state.messages.size + (if (state.isBusy) 1 else 0)
         if (total > 0) listState.animateScrollToItem(total - 1)
     }
@@ -75,6 +78,75 @@ fun ChatTab(
             .fillMaxSize()
             .background(AmoledColors.Background)
     ) {
+        // Compact Hermes-style multi-chat session strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = onOpenDrawer,
+                shape = RoundedCornerShape(999.dp),
+                color = AmoledColors.Surface,
+                border = BorderStroke(0.75.dp, AmoledColors.BorderGlow)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.Forum, contentDescription = "Alle Chats", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
+                    Text("${state.chatSessions.size.coerceAtLeast(1)}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AmoledColors.Cyan)
+                }
+            }
+            state.chatSessions.take(8).forEach { s ->
+                val active = s.id == state.activeSessionId
+                Surface(
+                    onClick = { vm.selectChatSession(s.id) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (active) Color(0xFF0F2B4D) else AmoledColors.Surface,
+                    border = BorderStroke(
+                        width = if (active) 1.dp else 0.75.dp,
+                        color = if (active) AmoledColors.Cyan.copy(alpha = 0.7f) else AmoledColors.Border
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (s.pinned) {
+                            Icon(Icons.Default.PushPin, contentDescription = null, tint = AmoledColors.Amber, modifier = Modifier.size(11.dp))
+                        }
+                        Text(
+                            s.title.take(20),
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) AmoledColors.TextPrimary else AmoledColors.TextMuted,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Surface(
+                onClick = { vm.createNewChat() },
+                shape = RoundedCornerShape(999.dp),
+                color = AmoledColors.Cyan.copy(alpha = 0.14f),
+                border = BorderStroke(0.75.dp, AmoledColors.Cyan.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Neuer Chat", tint = AmoledColors.Cyan, modifier = Modifier.size(13.dp))
+                    Text("Neu", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = AmoledColors.Cyan)
+                }
+            }
+        }
         // Shared UNTRUSTED_DATA banner
         AnimatedVisibility(visible = !state.pendingSharedContext.isNullOrBlank()) {
             GlassSurfaceCard(
