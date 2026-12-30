@@ -81,6 +81,58 @@ object DeviceProfiles {
 
     val XIAOMI_14T_PRO_MODELS = listOf(
         ModelRecommendation(
+            id = "dory-2.0-4b-q4",
+            displayName = "NVIDIA Dory 2.0 4B",
+            quant = "Q4_K_M",
+            sizeGb = 2.65,
+            minRamGb = 4.2,
+            expectedTpsNote = "Live k=1..4 Loops · CPU+GPU Hybrid",
+            recommendedCtx = 4096,
+            hfRepo = "nvidia/Dory-2.0-4B-GGUF",
+            hfFilename = "Dory-2.0-4B-Q4_K_M.gguf",
+            roleDe = "Looped Hybrid GDP mit live umschaltbaren Recurrence-Loops (k=1..4) & Self-Speculative Decoding",
+            roleEn = "Looped Hybrid GDP with live k=1..4 recurrence loop switching & self-speculative decoding"
+        ),
+        ModelRecommendation(
+            id = "dory-2.0-4b-q6",
+            displayName = "NVIDIA Dory 2.0 4B (HQ)",
+            quant = "Q6_K",
+            sizeGb = 3.55,
+            minRamGb = 5.2,
+            expectedTpsNote = "HQ 6-Bit · Live k=1..4 Loops",
+            recommendedCtx = 4096,
+            hfRepo = "nvidia/Dory-2.0-4B-GGUF",
+            hfFilename = "Dory-2.0-4B-Q6_K.gguf",
+            roleDe = "Maximale Dory-2.0-Präzision für komplexe Agenten-Pläne & JSON-Schemas",
+            roleEn = "Maximum Dory 2.0 accuracy for complex multi-step plans & strict JSON schemas"
+        ),
+        ModelRecommendation(
+            id = "minicpm5-15b-a2.5b",
+            displayName = "MiniCPM5 15B-A2.5B (MoE)",
+            quant = "Q4_K_M",
+            sizeGb = 9.10,
+            minRamGb = 6.5,
+            expectedTpsNote = "Flash-Streaming MoE (~2.5B aktiv)",
+            recommendedCtx = 4096,
+            hfRepo = "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+            hfFilename = "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+            roleDe = "15B-MoE mit nur 2,5B aktiven Parametern via O_DIRECT Flash-Streaming + LRU-Expert-Cache",
+            roleEn = "15B MoE with 2.5B active params via direct flash streaming + LRU expert cache"
+        ),
+        ModelRecommendation(
+            id = "qwen4-35b-a3b",
+            displayName = "Qwen 4 35B-A3B (MoE)",
+            quant = "IQ2_XXS",
+            sizeGb = 9.80,
+            minRamGb = 6.8,
+            expectedTpsNote = "Flash-Streaming MoE + DFlash2",
+            recommendedCtx = 4096,
+            hfRepo = "Qwen/Qwen4-35B-A3B-GGUF",
+            hfFilename = "Qwen4-35B-A3B-IQ2_XXS.gguf",
+            roleDe = "Starkes 35B-Flagship-MoE mit Expert-Streaming & optionalem DFlash2-Drafter",
+            roleEn = "Powerful 35B flagship MoE with expert streaming & optional DFlash2 drafter"
+        ),
+        ModelRecommendation(
             id = "nanbeige-4.3-3b-q4",
             displayName = "Nanbeige 4.3 3B",
             quant = "Q4_K_M",

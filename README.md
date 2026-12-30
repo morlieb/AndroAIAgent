@@ -1,17 +1,17 @@
-# AndroAIAgent — On-Device AI Agent (Hardware-optimiert für Xiaomi 14T Pro)
+# AndroAIAgent v3.0.0 — On-Device AI Agent (powered by Apex Infer v16)
 
-> ⚠️ **Wichtiger Hinweis / Disclaimer:** **AndroAIAgent** ist ein **eigenständiges, privates, experimentelles Open-Source-Projekt** und steht in **keiner Verbindung** zu Xiaomi, MediaTek, Google/Android, Hugging Face, Nanbeige, Alibaba/Qwen, Meta, Microsoft, IBM oder `ggml-org/llama.cpp`. Die Nutzung erfolgt auf eigenes Risiko. Lies vor der Nutzung bitte die vollständigen [Haftungsausschlüsse & rechtlichen Hinweise (DISCLAIMER.md)](DISCLAIMER.md).
+> ⚠️ **Wichtiger Hinweis / Disclaimer:** **AndroAIAgent** ist ein **eigenständiges, privates, experimentelles Open-Source-Projekt** und steht in **keiner Verbindung** zu Xiaomi, MediaTek, Qualcomm, Samsung, Google/Android, Hugging Face, NVIDIA, Nanbeige, Alibaba/Qwen, OpenBMB, Meta, Microsoft oder IBM. Die Nutzung erfolgt auf eigenes Risiko. Lies vor der Nutzung bitte die vollständigen [Haftungsausschlüsse & rechtlichen Hinweise (DISCLAIMER.md)](DISCLAIMER.md).
 >
 > 🤖 **Transparenzhinweis:** Dieses Projekt (Architektur, Quellcode, Tests und Dokumentation) wurde mit einem **KI-Coding-Agenten erstellt**. Bitte prüfe den Code eigenständig vor dem produktiven Einsatz.
 
-**AndroAIAgent** (`v2.4.2`) ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für Android mit eingebetteter **ARM64-`llama.cpp`-Engine** (ARMv9.2 + KleidiAI + OpenMP) — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
+**AndroAIAgent (`v3.0.0`)** ist ein gehärteter, zweisprachiger (**DE / EN**) On-Device-KI-Agent für moderne ARM64-Android-Flagships — **ohne Cloud-Zwang, ohne Abo und ohne Telemetrie**.
 
----
-
-## 📦 Download (direkt im Repository)
-- **Signierte Release-APK (`v2.4.2`, `arm64-v8a`):** [`releases/AndroAIAgent-v2.4.2-arm64-xiaomi14tpro.apk`](releases/AndroAIAgent-v2.4.2-arm64-xiaomi14tpro.apk)
-- **SHA-256:** siehe [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)
-- **Package-ID:** `de.androaiagent.app` *(direkt als In-Place-Update über `v2.3.0`/`v2.4.x` installierbar)*
+### Neu in `v3.0.0` (Merged APK mit Apex Infer v16)
+- **Engine-Wechsel (`llama.cpp` → [`Apex Infer v16`](https://github.com/morlieb/apex-infer)):** Als gepinntes Git-Submodule (`third_party/apex-infer`) über die stabile, reine C-ABI (`d9300/c_api.h`) eingebunden — liefert **1 gemeinsame APK**, während beide Repos unabhängig weiterentwickelt werden können (und dieselbe C-ABI für eine spätere iOS-`XCFramework`-App bereitsteht).
+- **Play-Store-konforme 16-KB-Architektur:** `useLegacyPackaging = false`, `LOAD`-Alignment `0x4000`, `libandroaiagent_apex.so` unkomprimiert (`Stored`), kein `MANAGE_EXTERNAL_STORAGE`, kein hartes `libvulkan.so`.
+- **Runtime ARM64 ISA Dispatch:** Universelle `ARMv8.0`-Baseline (0 `smmla`/`sdot` in gemeinsamem Code) mit automatischem Laufzeit-Dispatch auf `dotprod+fp16` und `i8mm+dotprod+fp16+bf16` + optionalem Vulkan 1.3 DP4A (`SG=16/32/64`).
+- **Modernes Obsidian-Aurora Material 3 Expressive UI:** Zerlegtes, modulares Compose-UI (`DesignComponents.kt`, `ChatScreen.kt`, `PlanScreen.kt`, `DocsScreen.kt`, `SystemScreen.kt`, `ModelsScreen.kt`), Live-SoC-/ISA-/GB/s-Telemetrie, `Crossfade`-Navigation, Pill-Composer, **NVIDIA Dory 2.0 4B** (`k=1..4` live umschaltbar), **MiniCPM5 15B-A2.5B** & **Qwen 4 35B-A3B** im Model Hub.
+- **Package-ID:** `de.androaiagent.app` (`versionCode=10`, `versionName=3.0.0`)
 
 ---
 

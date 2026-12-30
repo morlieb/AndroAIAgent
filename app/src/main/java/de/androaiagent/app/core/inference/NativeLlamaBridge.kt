@@ -5,7 +5,8 @@ interface NativeTokenCallback {
 }
 
 /**
- * JNI bridge to embedded libandroaiagent_llama.so (llama.cpp ARM64 + KleidiAI + OpenMP).
+ * JNI bridge to embedded libandroaiagent_apex.so (Apex Infer v16 pure-C ABI).
+ * Play-Store-safe ARMv8.0 baseline with runtime dotprod/i8mm dispatch + optional Vulkan 1.3 DP4A.
  * Gracefully marks itself unavailable under desktop JVM unit tests.
  */
 object NativeLlamaBridge {
@@ -19,7 +20,7 @@ object NativeLlamaBridge {
 
     init {
         try {
-            System.loadLibrary("androaiagent_llama")
+            System.loadLibrary("androaiagent_apex")
             isNativeAvailable = true
         } catch (e: Throwable) {
             isNativeAvailable = false
@@ -35,12 +36,16 @@ object NativeLlamaBridge {
         nThreadsDecode: Int,
         nThreadsPrefill: Int,
         flashAttn: Boolean,
-        kvCacheQ8: Boolean
+        kvCacheQ8: Boolean,
+        doryLoops: Int,
+        backendMode: String
     ): String
 
     external fun nativeUnloadModel()
 
     external fun nativeCancel()
+
+    external fun nativeSetDoryLoops(loops: Int): String
 
     external fun nativeGenerate(
         messagesJson: String,

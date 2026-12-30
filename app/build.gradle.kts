@@ -7,14 +7,14 @@ plugins {
 android {
     namespace = "de.androaiagent.app"
     compileSdk = 35
-    ndkVersion = "27.3.13750724"
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "de.androaiagent.app"
-        minSdk = 28
+        minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.4.2"
+        versionCode = 10
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -29,17 +29,12 @@ android {
             cmake {
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release",
-                    "-DBUILD_SHARED_LIBS=ON",
-                    "-DLLAMA_BUILD_APP=OFF",
-                    "-DLLAMA_BUILD_COMMON=ON",
-                    "-DLLAMA_BUILD_EXAMPLES=OFF",
-                    "-DLLAMA_BUILD_TESTS=OFF",
-                    "-DLLAMA_BUILD_TOOLS=OFF",
-                    "-DLLAMA_OPENSSL=OFF",
-                    "-DGGML_NATIVE=OFF",
-                    "-DGGML_BACKEND_DL=ON",
-                    "-DGGML_CPU_ALL_VARIANTS=ON",
-                    "-DGGML_LLAMAFILE=OFF"
+                    "-DANDROID_STL=c++_static",
+                    "-DD9300_ENABLE_VULKAN=ON",
+                    "-DD9300_ARM_RUNTIME_DISPATCH=ON",
+                    "-DD9300_BUILD_CLI=OFF",
+                    "-DD9300_BUILD_TESTS=OFF",
+                    "-DD9300_BUILD_JNI=OFF"
                 )
             }
         }
@@ -48,23 +43,28 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
         }
     }
 
     signingConfigs {
         create("release") {
-            val ksPath = System.getenv("KEYSTORE_PATH") ?: "../keystore/release.jks"
-            val ksFile = file(ksPath)
-            val ksPass = System.getenv("KEYSTORE_PASSWORD")
-            val alias = System.getenv("KEY_ALIAS")
-            val keyPass = System.getenv("KEY_PASSWORD")
-            if (ksFile.exists() && !ksPass.isNullOrBlank() && !alias.isNullOrBlank() && !keyPass.isNullOrBlank()) {
-                storeFile = ksFile
-                storePassword = ksPass
-                keyAlias = alias
-                keyPassword = keyPass
-                enableV1Signing = true
+            val envKsPath = System.getenv("KEYSTORE_PATH")
+            val envKsPass = System.getenv("KEYSTORE_PASSWORD")
+            val envAlias = System.getenv("KEY_ALIAS")
+            val envKeyPass = System.getenv("KEY_PASSWORD")
+            val homeDebugKs = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            if (!envKsPath.isNullOrBlank() && file(envKsPath).exists() && !envKsPass.isNullOrBlank() && !envAlias.isNullOrBlank() && !envKeyPass.isNullOrBlank()) {
+                storeFile = file(envKsPath)
+                storePassword = envKsPass
+                keyAlias = envAlias
+                keyPassword = envKeyPass
+                enableV2Signing = true
+                enableV3Signing = true
+            } else if (homeDebugKs.exists()) {
+                storeFile = homeDebugKs
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
                 enableV2Signing = true
                 enableV3Signing = true
             }
@@ -73,8 +73,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -103,8 +103,8 @@ android {
 
     packaging {
         jniLibs {
-            // Required so ggml_backend_load_all_from_path() can dlopen libggml-cpu-*.so variants on Android
-            useLegacyPackaging = true
+            // Android 15/16 16-KB page alignment compliant (no legacy extracted .so!)
+            useLegacyPackaging = false
         }
         resources {
             excludes += setOf(

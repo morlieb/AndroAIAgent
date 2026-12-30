@@ -207,8 +207,8 @@ fun ModelsTab(
                     ) {
                         Icon(Icons.Default.Memory, contentDescription = null, tint = AmoledColors.Cyan)
                         Text(
-                            if (isEn) "No local GGUF installed yet. Pick a 1-tap Xiaomi 14T Pro starter below or import a .gguf file."
-                            else "Noch kein GGUF installiert. Lade unten mit 1 Tipp ein optimiertes Xiaomi-14T-Pro-Modell oder importiere eine .gguf-Datei.",
+                            if (isEn) "No local GGUF installed yet. Pick a 1-tap flagship model below (Dory 2.0, Nanbeige, MiniCPM5, Qwen 4) or import a .gguf file."
+                            else "Noch kein GGUF installiert. Lade unten mit 1 Tipp ein Flagship-Modell (Dory 2.0, Nanbeige, MiniCPM5, Qwen 4) oder importiere eine .gguf-Datei.",
                             style = MaterialTheme.typography.bodySmall,
                             color = AmoledColors.TextSecondary
                         )
@@ -228,16 +228,16 @@ fun ModelsTab(
             }
         }
 
-        // 4. Curated Xiaomi 14T Pro 1-Tap Picks
+        // 4. Curated Multi-Flagship 1-Tap Picks
         item {
             Column(modifier = Modifier.padding(top = 6.dp)) {
                 Text(
-                    if (isEn) "Xiaomi 14T Pro Picks (1-Tap)" else "Empfohlen für Xiaomi 14T Pro (1-Tipp)",
+                    if (isEn) "Flagship Picks (1-Tap)" else "Top-Modelle für ARM64-Flagships (1-Tipp)",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    if (isEn) "Tuned for Dimensity 9300+ (ARMv9 KleidiAI + Q8_0 KV-Cache)"
-                    else "Optimiert für Dimensity 9300+ (ARMv9 KleidiAI + Q8_0 KV-Cache)",
+                    if (isEn) "Apex Infer v16 · Runtime ARMv8.0+ / dotprod / i8mm + optional Vulkan 1.3 DP4A"
+                    else "Apex Infer v16 · Runtime ARMv8.0+ / dotprod / i8mm + optionales Vulkan 1.3 DP4A",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -511,7 +511,7 @@ private fun ActiveEngineHeroCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Eingebaute llama.cpp Engine",
+                        "Apex Infer v16 · Eingebaute Engine",
                         style = MaterialTheme.typography.labelMedium,
                         color = AmoledColors.Cyan
                     )
@@ -527,19 +527,27 @@ private fun ActiveEngineHeroCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        state.detectedSoc.ifBlank { "ARM64 Multi-Flagship" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmoledColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                StatusBadge(
-                    when {
+                GlowingStatusPill(
+                    text = when {
                         loaded != null -> "BEREIT"
                         state.isLoadingModel -> "LÄDT"
                         cfg.engineMode == EngineMode.DEMO_MOCK -> "DEMO"
                         else -> "IDLE"
                     },
-                    when {
+                    color = when {
                         loaded != null -> AmoledColors.Emerald
                         state.isLoadingModel -> AmoledColors.Amber
                         else -> AmoledColors.TextMuted
-                    }
+                    },
+                    pulse = state.isLoadingModel || state.isBenchmarking
                 )
             }
 
@@ -564,16 +572,48 @@ private fun ActiveEngineHeroCard(
                 }
             }
 
-            // Acceleration badges
+            // Acceleration badges + live Dory 2.0 loop selector
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                StatusBadge("ARM64 KleidiAI", AmoledColors.Cyan)
-                StatusBadge("OpenMP ${cfg.decodeThreads}T/${cfg.prefillThreads}T", AmoledColors.Indigo)
-                if (cfg.flashAttention) StatusBadge("FlashAttn", AmoledColors.Emerald)
-                if (cfg.kvCacheQ8) StatusBadge("KV Q8_0", AmoledColors.Emerald)
-                StatusBadge("GBNF JSON", AmoledColors.Cyan)
+                StatusBadge(state.activeIsaTier.ifBlank { "ARMv8.0+ Dispatch" }, AmoledColors.Cyan)
+                StatusBadge(cfg.backendMode.uppercase(), AmoledColors.Indigo)
+                StatusBadge("KV ${cfg.kvType.uppercase()}", AmoledColors.Emerald)
+                StatusBadge("${cfg.decodeThreads}T", AmoledColors.Indigo)
+                StatusBadge("PDA JSON-Schema", AmoledColors.Cyan)
+                StatusBadge("seq_id=1 Route", AmoledColors.Violet)
+            }
+            if (loaded != null && loaded.doryMaxLoops > 1) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmoledColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, AmoledColors.Violet.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Dory 2.0 Loops (live)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Violet)
+                            StatusBadge("k=${loaded.doryLoops}/${loaded.doryMaxLoops}", AmoledColors.Violet)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            (1..loaded.doryMaxLoops.coerceAtMost(4)).forEach { k ->
+                                FilterChip(
+                                    selected = loaded.doryLoops == k,
+                                    onClick = { vm.setDoryLoops(k) },
+                                    label = { Text("${k}×", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // RAM utilization bar
@@ -615,7 +655,11 @@ private fun ActiveEngineHeroCard(
                     ) {
                         MetricPill("Decode (tg)", "${String.format("%.1f", state.lastDecodeTps)} tok/s", AmoledColors.Emerald)
                         MetricPill("Prefill (pp)", "${String.format("%.1f", state.lastPrefillTps)} tok/s", AmoledColors.Cyan)
-                        MetricPill("KV-Reuse", "${state.lastPrefixReused} tok", AmoledColors.Indigo)
+                        MetricPill(
+                            "Eff. BW",
+                            if (state.lastEffBwGbS > 0.1) "${String.format("%.1f", state.lastEffBwGbS)} GB/s" else "–",
+                            AmoledColors.Indigo
+                        )
                     }
                 }
             }
@@ -646,7 +690,7 @@ private fun ActiveEngineHeroCard(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("9300+ Tuning", fontSize = 12.sp)
+                    Text("Engine-Tuning", fontSize = 12.sp)
                 }
                 if (loaded != null) {
                     FilledTonalIconButton(onClick = { vm.unloadLocalModel() }) {
@@ -655,7 +699,7 @@ private fun ActiveEngineHeroCard(
                 }
             }
 
-            // Collapsible Dimensity 9300+ Tuning Panel
+            // Collapsible Multi-Flagship Apex Infer Tuning Panel
             AnimatedVisibility(visible = showTuning) {
                 Column(
                     modifier = Modifier
@@ -666,21 +710,36 @@ private fun ActiveEngineHeroCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "Xiaomi 14T Pro · Dimensity 9300+ Tuning",
+                        "Apex Infer · Backend & Hardware Tuning",
                         style = MaterialTheme.typography.labelMedium,
                         color = AmoledColors.Cyan
                     )
-                    Text("Decode-Threads (4× Cortex-X4 optimal): ${cfg.decodeThreads}", style = MaterialTheme.typography.bodySmall)
+                    Text("Backend-Modus", style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("hybrid" to "Hybrid", "cpu" to "CPU", "vulkan" to "Vulkan").forEach { (key, label) ->
+                            FilterChip(
+                                selected = cfg.backendMode.equals(key, ignoreCase = true),
+                                onClick = { vm.updateSettings { it.copy(backendMode = key) } },
+                                label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text("KV-Cache Quantisierung", style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("q4_0" to "Q4_0 (schnell)", "q8_0" to "Q8_0 (präziser)").forEach { (key, label) ->
+                            FilterChip(
+                                selected = cfg.kvType == key,
+                                onClick = { vm.updateSettings { it.copy(kvType = key, kvCacheQ8 = (key == "q8_0")) } },
+                                label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text("Compute-Threads (z. B. 4× Cortex-X4): ${cfg.decodeThreads}", style = MaterialTheme.typography.bodySmall)
                     Slider(
                         value = cfg.decodeThreads.toFloat(),
                         onValueChange = { v -> vm.updateSettings { it.copy(decodeThreads = v.roundToInt()) } },
-                        valueRange = 1f..8f,
-                        steps = 6
-                    )
-                    Text("Prefill-Threads (Prompt-Verarbeitung): ${cfg.prefillThreads}", style = MaterialTheme.typography.bodySmall)
-                    Slider(
-                        value = cfg.prefillThreads.toFloat(),
-                        onValueChange = { v -> vm.updateSettings { it.copy(prefillThreads = v.roundToInt()) } },
                         valueRange = 1f..8f,
                         steps = 6
                     )
@@ -692,22 +751,6 @@ private fun ActiveEngineHeroCard(
                                 label = { Text("${ctx / 1024}k", fontSize = 11.sp) }
                             )
                         }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Flash Attention", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = cfg.flashAttention, onCheckedChange = { v -> vm.updateSettings { it.copy(flashAttention = v) } })
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Q8_0 KV-Cache (halbiert RAM)", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = cfg.kvCacheQ8, onCheckedChange = { v -> vm.updateSettings { it.copy(kvCacheQ8 = v) } })
                     }
                     if (loaded != null) {
                         Button(

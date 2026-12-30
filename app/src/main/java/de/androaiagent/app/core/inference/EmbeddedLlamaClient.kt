@@ -23,7 +23,14 @@ data class LoadedModelInfo(
     val backend: String,
     val kvCacheQ8: Boolean,
     val flashAttn: Boolean,
-    val multiSeq: Boolean = false
+    val multiSeq: Boolean = true,
+    val arch: String = "",
+    val doryLoops: Int = 0,
+    val doryMaxLoops: Int = 0,
+    val doryKvMode: String = "",
+    val soc: String = "",
+    val isaTier: String = "",
+    val isDimensity9300Plus: Boolean = false
 )
 
 data class BenchmarkResult(
@@ -32,12 +39,16 @@ data class BenchmarkResult(
     val backend: String,
     val ppTps: Double,
     val tgTps: Double,
-    val error: String = ""
+    val error: String = "",
+    val effBwGbS: Double = 0.0,
+    val isaTier: String = ""
 )
 
 /**
- * Embedded native llama.cpp LlmClient optimized for Xiaomi 14T Pro (Dimensity 9300+).
- * Uses KV-cache prefix reuse, Q8_0 KV quantization, Flash Attention, and native GBNF JSON schemas.
+ * Embedded native Apex Infer v16 LlmClient (pure-C ABI via libandroaiagent_apex.so).
+ * Supports multi-flagship ARM64 (runtime dotprod/i8mm dispatch), optional Vulkan 1.3 DP4A,
+ * sampler-level oneOf JSON-Schema decoding, isolated seq_id=1 MCP routing,
+ * and live Dory 2.0 loop control (k=1..4).
  */
 class EmbeddedLlamaClient(
     private val nativeLibDir: String,
@@ -49,24 +60,40 @@ class EmbeddedLlamaClient(
         private set
     @Volatile var hardwareSummary: String = ""
         private set
+    @Volatile var detectedSoc: String = ""
+        private set
     @Volatile var lastPrefillTps: Double = 0.0
         private set
     @Volatile var lastDecodeTps: Double = 0.0
         private set
+    @Volatile var lastEffBwGbS: Double = 0.0
+        private set
     @Volatile var lastPrefixReused: Int = 0
+        private set
+    @Volatile var activeIsaTier: String = ""
         private set
 
     fun ensureInitialized() {
         if (initialized || !NativeLlamaBridge.isNativeAvailable) return
         val info = NativeLlamaBridge.nativeInit(nativeLibDir)
         hardwareSummary = info
+        runCatching {
+            val obj = JSONObject(info)
+            detectedSoc = obj.optString("soc_name", "").ifBlank { obj.optString("device_model", "") }
+        }
         initialized = true
     }
 
     fun systemInfo(): String {
-        if (!NativeLlamaBridge.isNativeAvailable) return "Native llama.cpp unavailable (${NativeLlamaBridge.loadError})"
+        if (!NativeLlamaBridge.isNativeAvailable) return "Native Apex Infer unavailable (${NativeLlamaBridge.loadError})"
         ensureInitialized()
-        return NativeLlamaBridge.nativeSystemInfo()
+        val info = NativeLlamaBridge.nativeSystemInfo()
+        hardwareSummary = info
+        runCatching {
+            val obj = JSONObject(info)
+            detectedSoc = obj.optString("soc_name", "").ifBlank { obj.optString("device_model", "") }
+        }
+        return info
     }
 
     suspend fun loadModel(modelPath: String, displayName: String): LoadedModelInfo = withContext(Dispatchers.Default) {
@@ -86,12 +113,18 @@ class EmbeddedLlamaClient(
                 nThreadsDecode = cfg.decodeThreads.coerceIn(1, 8),
                 nThreadsPrefill = cfg.prefillThreads.coerceIn(1, 8),
                 flashAttn = cfg.flashAttention,
-                kvCacheQ8 = cfg.kvCacheQ8
+                kvCacheQ8 = (cfg.kvType == "q8_0" || cfg.kvCacheQ8),
+                doryLoops = cfg.doryLoops.coerceIn(0, 4),
+                backendMode = cfg.backendMode
             )
             val obj = JSONObject(raw)
             if (!obj.optBoolean("ok", false)) {
                 throw LlmApiException(obj.optString("error", "Failed to load GGUF model"))
             }
+            val isa = obj.optString("isa_tier", "")
+            val soc = obj.optString("soc", detectedSoc)
+            if (isa.isNotBlank()) activeIsaTier = isa
+            if (soc.isNotBlank()) detectedSoc = soc
             val info = LoadedModelInfo(
                 path = file.canonicalPath,
                 displayName = displayName.ifBlank { file.nameWithoutExtension },
@@ -99,13 +132,36 @@ class EmbeddedLlamaClient(
                 paramsB = obj.optDouble("params_b", 0.0),
                 sizeGb = obj.optDouble("size_gb", file.length() / 1_073_741_824.0),
                 nCtx = obj.optInt("n_ctx", cfg.nCtx),
-                backend = obj.optString("backend", "CPU"),
-                kvCacheQ8 = cfg.kvCacheQ8,
+                backend = obj.optString("backend", "HYBRID"),
+                kvCacheQ8 = (cfg.kvType == "q8_0" || cfg.kvCacheQ8),
                 flashAttn = cfg.flashAttention,
-                multiSeq = obj.optBoolean("multi_seq", false)
+                multiSeq = obj.optBoolean("multi_seq", true),
+                arch = obj.optString("arch", ""),
+                doryLoops = obj.optInt("dory_loops", 0),
+                doryMaxLoops = obj.optInt("dory_max_loops", 0),
+                doryKvMode = obj.optString("dory_kv_mode", ""),
+                soc = soc,
+                isaTier = isa,
+                isDimensity9300Plus = obj.optBoolean("is_dimensity_9300_plus", false)
             )
             loadedModel = info
             info
+        }
+    }
+
+    suspend fun setDoryLoops(loops: Int): LoadedModelInfo? = withContext(Dispatchers.Default) {
+        val active = loadedModel ?: return@withContext null
+        if (!NativeLlamaBridge.isNativeAvailable) return@withContext active
+        mutex.withLock {
+            val raw = NativeLlamaBridge.nativeSetDoryLoops(loops.coerceIn(1, 4))
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@withContext active
+            if (!obj.optBoolean("ok", false)) return@withContext active
+            val updated = active.copy(
+                doryLoops = obj.optInt("dory_loops", loops),
+                doryKvMode = obj.optString("dory_kv_mode", active.doryKvMode)
+            )
+            loadedModel = updated
+            updated
         }
     }
 
@@ -185,14 +241,20 @@ class EmbeddedLlamaClient(
             }
             val ppTps = obj.optDouble("pp_tps", 0.0)
             val tgTps = obj.optDouble("tg_tps", 0.0)
+            val effBw = obj.optDouble("eff_bw_gb_s", 0.0)
+            val isa = obj.optString("isa_tier", activeIsaTier)
             lastPrefillTps = ppTps
             lastDecodeTps = tgTps
+            lastEffBwGbS = effBw
+            if (isa.isNotBlank()) activeIsaTier = isa
             BenchmarkResult(
                 ok = true,
                 modelDesc = obj.optString("model_desc", loadedModel?.displayName ?: ""),
-                backend = obj.optString("backend", "CPU"),
+                backend = obj.optString("backend", "HYBRID"),
                 ppTps = ppTps,
-                tgTps = tgTps
+                tgTps = tgTps,
+                effBwGbS = effBw,
+                isaTier = isa
             )
         }
     }
@@ -221,11 +283,11 @@ class EmbeddedLlamaClient(
         for ((r, c) in messages) {
             msgArr.put(JSONObject().put("role", r).put("content", c))
         }
-        val schemaStr = responseFormat
-            ?.optJSONObject("json_schema")
-            ?.optJSONObject("schema")
-            ?.toString()
-            ?: ""
+        val schemaStr = when (responseFormat?.optString("type")) {
+            "json_schema" -> responseFormat.optJSONObject("json_schema")?.optJSONObject("schema")?.toString() ?: ""
+            "json_object" -> "{\"type\":\"object\"}"
+            else -> responseFormat?.optJSONObject("json_schema")?.optJSONObject("schema")?.toString() ?: ""
+        }
         val stopArr = JSONArray(stop).toString()
 
         mutex.withLock {
@@ -251,8 +313,10 @@ class EmbeddedLlamaClient(
             val content = obj.optString("content", "")
             val decodeTps = obj.optDouble("decode_tps", 0.0)
             val prefillTps = obj.optDouble("prefill_tps", 0.0)
+            val effBw = obj.optDouble("eff_bw_gb_s", 0.0)
             lastPrefillTps = prefillTps
             lastDecodeTps = decodeTps
+            if (effBw > 0.0) lastEffBwGbS = effBw
             lastPrefixReused = obj.optInt("prefix_reused", 0)
             val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
             CompletionResult(

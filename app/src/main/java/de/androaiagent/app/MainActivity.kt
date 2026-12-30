@@ -183,11 +183,12 @@ class MainActivity : FragmentActivity() {
                                                 fontWeight = FontWeight.Bold,
                                                 color = AmoledColors.TextPrimary
                                             )
+                                            val socPart = state.detectedSoc.ifBlank { "ARM64 Flagship" }
                                             val sub = when {
-                                                state.loadedModel != null -> "Nativ ARM64 · ${state.loadedModel!!.displayName}"
-                                                state.settings.engineMode == EngineMode.DEMO_MOCK -> "Demo-Modus · Xiaomi 14T Pro"
+                                                state.loadedModel != null -> "Apex v16 · ${state.loadedModel!!.displayName}"
+                                                state.settings.engineMode == EngineMode.DEMO_MOCK -> "Demo-Modus · $socPart"
                                                 state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API -> "Externe API · ${state.settings.networkMode.name}"
-                                                else -> "llama.cpp ARM64 · Xiaomi 14T Pro"
+                                                else -> "Apex Infer v16 · $socPart"
                                             }
                                             Text(
                                                 sub,
@@ -209,9 +210,9 @@ class MainActivity : FragmentActivity() {
                                             if (state.lastDecodeTps > 0.0) {
                                                 StatusBadge("${String.format("%.1f", state.lastDecodeTps)} t/s", AmoledColors.Cyan)
                                             }
-                                            StatusBadge(
-                                                if (state.auditChainOk) "SECURE" else "TAMPER!",
-                                                if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson
+                                            GlowingStatusPill(
+                                                text = if (state.auditChainOk) "SECURE" else "TAMPER!",
+                                                color = if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson
                                             )
                                         }
                                     }
@@ -223,24 +224,37 @@ class MainActivity : FragmentActivity() {
                             }
                         },
                         bottomBar = {
-                            NavigationBar(
-                                containerColor = AmoledColors.Surface,
-                                tonalElevation = 4.dp
+                            Surface(
+                                color = AmoledColors.Surface,
+                                tonalElevation = 4.dp,
+                                border = androidx.compose.foundation.BorderStroke(0.5.dp, AmoledColors.Border)
                             ) {
-                                val items = listOf(
-                                    Triple("Chat", Icons.Default.AutoAwesome, 0),
-                                    Triple("Plan", Icons.AutoMirrored.Filled.EventNote, 1),
-                                    Triple("Docs", Icons.Default.Description, 2),
-                                    Triple("Modelle", Icons.Default.Memory, 3),
-                                    Triple("System", Icons.Default.Tune, 4)
-                                )
-                                items.forEach { (label, icon, idx) ->
-                                    NavigationBarItem(
-                                        selected = selectedTab == idx,
-                                        onClick = { selectedTab = idx },
-                                        icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label, fontSize = 11.sp) }
+                                NavigationBar(
+                                    containerColor = AmoledColors.Surface,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    val items = listOf(
+                                        Triple("Chat", Icons.Default.AutoAwesome, 0),
+                                        Triple("Plan", Icons.AutoMirrored.Filled.EventNote, 1),
+                                        Triple("Docs", Icons.Default.Description, 2),
+                                        Triple("Modelle", Icons.Default.Memory, 3),
+                                        Triple("System", Icons.Default.Tune, 4)
                                     )
+                                    items.forEach { (label, icon, idx) ->
+                                        NavigationBarItem(
+                                            selected = selectedTab == idx,
+                                            onClick = { selectedTab = idx },
+                                            icon = { Icon(icon, contentDescription = label) },
+                                            label = { Text(label, fontSize = 11.sp, fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = AmoledColors.Cyan,
+                                                selectedTextColor = AmoledColors.Cyan,
+                                                indicatorColor = AmoledColors.Cyan.copy(alpha = 0.14f),
+                                                unselectedIconColor = AmoledColors.TextMuted,
+                                                unselectedTextColor = AmoledColors.TextMuted
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -251,7 +265,8 @@ class MainActivity : FragmentActivity() {
                                 .background(AmoledColors.Background)
                                 .padding(innerPadding)
                         ) {
-                            when (selectedTab) {
+                            androidx.compose.animation.Crossfade(targetState = selectedTab, label = "tabFade") { tab ->
+                            when (tab) {
                                 0 -> ChatTab(
                                     state = state,
                                     vm = vm,
@@ -262,7 +277,7 @@ class MainActivity : FragmentActivity() {
                                         }
                                         runCatching { voiceLauncher.launch(intent) }
                                     },
-                                    onOpenModelsTab = { selectedTab = 3 }
+                                    onOpenModels = { selectedTab = 3 }
                                 )
                                 1 -> PlanTab(
                                     state = state,
@@ -314,6 +329,7 @@ class MainActivity : FragmentActivity() {
                                     },
                                     initialSection = systemSection
                                 )
+                            }
                             }
                         }
                     }

@@ -24,9 +24,8 @@
 -keep class de.androaiagent.app.android.TimerActionReceiver { *; }
 -keep class de.androaiagent.app.android.BootRescheduleReceiver { *; }
 
-# Native llama.cpp JNI bridge & callbacks
--keep class de.androaiagent.app.core.inference.NativeLlamaBridge { *; }
--keep interface de.androaiagent.app.core.inference.NativeTokenCallback { *; }
+# Native Apex Infer JNI bridge & callbacks
+-keep class de.androaiagent.app.core.inference.** { *; }
 -keep class * implements de.androaiagent.app.core.inference.NativeTokenCallback {
     public void onToken(java.lang.String);
 }

@@ -1,0 +1,524 @@
+package de.androaiagent.app.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import de.androaiagent.app.core.config.EngineMode
+import de.androaiagent.app.data.ChatMessageItem
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+@Composable
+fun ChatTab(
+    state: UiState,
+    vm: MainViewModel,
+    onVoiceInput: () -> Unit,
+    onOpenModels: () -> Unit = {}
+) {
+    var input by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val context = LocalContext.current
+
+    LaunchedEffect(state.messages.size, state.streamingText.length, state.isBusy) {
+        val total = state.messages.size + (if (state.isBusy) 1 else 0)
+        if (total > 0) listState.animateScrollToItem(total - 1)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AmoledColors.Background)
+    ) {
+        // Shared UNTRUSTED_DATA banner
+        AnimatedVisibility(visible = !state.pendingSharedContext.isNullOrBlank()) {
+            GlassSurfaceCard(
+                accent = AmoledColors.Amber,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        StatusBadge("GETEILTER INHALT · UNTRUSTED_DATA", AmoledColors.Amber)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            state.pendingSharedContext.orEmpty().take(180),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmoledColors.TextSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { vm.dismissSharedContext() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Entfernen", tint = AmoledColors.Amber)
+                    }
+                }
+            }
+        }
+
+        // Compact live status / telemetry ribbon
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val temp = state.telemetry.temperatureC
+            val engineLabel = when {
+                state.loadedModel != null -> state.loadedModel.displayName
+                state.settings.engineMode == EngineMode.DEMO_MOCK -> "Demo-Modus"
+                state.settings.engineMode == EngineMode.EXTERNAL_OPENAI_API -> "Externe API"
+                else -> "Kein Modell"
+            }
+            GlowingStatusPill(
+                text = engineLabel,
+                color = if (state.loadedModel != null) AmoledColors.Emerald else AmoledColors.Amber,
+                pulse = state.isBusy
+            )
+            if (state.detectedSoc.isNotBlank()) {
+                StatusBadge(state.detectedSoc, AmoledColors.Cyan)
+            }
+            if (state.loadedModel != null && state.loadedModel.doryMaxLoops > 1) {
+                StatusBadge("Dory k=${state.loadedModel.doryLoops}/${state.loadedModel.doryMaxLoops}", AmoledColors.Violet)
+            }
+            if (state.lastDecodeTps > 0.0) {
+                StatusBadge("${String.format("%.1f", state.lastDecodeTps)} tok/s", AmoledColors.Emerald)
+            }
+            if (state.lastEffBwGbS > 0.1) {
+                StatusBadge("${String.format("%.1f", state.lastEffBwGbS)} GB/s", AmoledColors.Indigo)
+            }
+            if (!temp.isNaN() && temp > 0.0) {
+                StatusBadge(
+                    "${String.format("%.1f", temp)}°C",
+                    if (temp >= 41.0) AmoledColors.Crimson else AmoledColors.TextMuted
+                )
+            }
+        }
+
+        // Active tasks / timers mini bar
+        val activeTimers = state.timers.filter { it.status == "active" }
+        val activeTask = state.tasks.firstOrNull { it.status == "waiting_approval" || it.status == "paused_thermal" }
+        AnimatedVisibility(visible = activeTimers.isNotEmpty() || activeTask != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                activeTimers.take(2).forEach { tm ->
+                    val remSec = ((tm.expiresAtMs - state.nowMs) / 1000L).coerceAtLeast(0L)
+                    GlowingStatusPill(
+                        text = "⏱ ${remSec / 60}:${String.format("%02d", remSec % 60)} ${tm.label.take(12)}",
+                        color = AmoledColors.Cyan
+                    )
+                }
+                if (activeTask != null) {
+                    AssistChip(
+                        onClick = { vm.resumeTask(activeTask.id) },
+                        label = { Text("Task fortsetzen", fontSize = 11.sp) },
+                        leadingIcon = { Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(14.dp)) }
+                    )
+                }
+            }
+        }
+
+        // Quick-action chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            QuickChip("Briefing", Icons.Default.WbSunny) { vm.runDailyBriefing() }
+            QuickChip("Abgleich", Icons.Default.CompareArrows) { vm.runReconcile() }
+            QuickChip("Tag planen", Icons.Default.AutoFixHigh) { vm.runAutoPlanDay() }
+            QuickChip("10m Timer", Icons.Default.Timer) { vm.addTimer(10, "Timer") }
+            if (state.canUndo) {
+                QuickChip("Undo", Icons.Default.Undo) { vm.undoLast() }
+            }
+            if (state.messages.isNotEmpty()) {
+                QuickChip("Leeren", Icons.Default.DeleteSweep) { vm.clearChat() }
+            }
+        }
+
+        // Messages list
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
+        ) {
+            if (state.messages.isEmpty() && !state.isBusy) {
+                item {
+                    OnboardingWelcomeCard(
+                        state = state,
+                        onOpenModels = onOpenModels,
+                        onEnableDemo = { vm.setEngineMode(EngineMode.DEMO_MOCK) },
+                        onQuickPrompt = { vm.sendMessage(it) }
+                    )
+                }
+            }
+
+            items(state.messages, key = { it.id }) { msg ->
+                ChatBubble(
+                    msg = msg,
+                    onSpeak = { vm.speakText(msg.text) },
+                    onCopy = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("AndroAIAgent", msg.text))
+                    }
+                )
+            }
+
+            if (state.isBusy) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(0.92f),
+                        shape = RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                        border = BorderStroke(1.dp, AmoledColors.Cyan.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AmoledColors.AuroraBrush)
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StreamingIndicator(state.liveStatus)
+                            if (state.streamingText.isNotBlank()) {
+                                Text(
+                                    state.streamingText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AmoledColors.TextPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating rounded pill composer
+        Surface(
+            color = AmoledColors.Surface,
+            shape = RoundedCornerShape(28.dp),
+            border = BorderStroke(
+                1.dp,
+                if (state.isBusy) AmoledColors.Cyan.copy(alpha = 0.55f) else AmoledColors.Border
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onVoiceInput) {
+                    Icon(
+                        Icons.Default.Mic,
+                        contentDescription = "Spracheingabe",
+                        tint = AmoledColors.Indigo
+                    )
+                }
+                TextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = {
+                        Text(
+                            "Nachricht an AndroAIAgent…",
+                            color = AmoledColors.TextMuted,
+                            fontSize = 14.sp
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 4,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        focusedTextColor = AmoledColors.TextPrimary,
+                        unfocusedTextColor = AmoledColors.TextPrimary,
+                        cursorColor = AmoledColors.Cyan
+                    )
+                )
+                Spacer(Modifier.width(4.dp))
+                AnimatedVisibility(
+                    visible = state.isBusy,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    IconButton(
+                        onClick = { vm.cancelGeneration() },
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(AmoledColors.Crimson.copy(alpha = 0.18f))
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stopp", tint = AmoledColors.Crimson)
+                    }
+                }
+                if (!state.isBusy) {
+                    val canSend = input.isNotBlank()
+                    IconButton(
+                        onClick = {
+                            if (canSend) {
+                                vm.sendMessage(input.trim())
+                                input = ""
+                            }
+                        },
+                        enabled = canSend,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (canSend) AmoledColors.Cyan else AmoledColors.SurfaceElevated
+                            )
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Senden",
+                            tint = if (canSend) Color(0xFF031525) else AmoledColors.TextMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = AmoledColors.Surface,
+        border = BorderStroke(1.dp, AmoledColors.Border)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = AmoledColors.Cyan, modifier = Modifier.size(14.dp))
+            Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = AmoledColors.TextSecondary)
+        }
+    }
+}
+
+@Composable
+private fun OnboardingWelcomeCard(
+    state: UiState,
+    onOpenModels: () -> Unit,
+    onEnableDemo: () -> Unit,
+    onQuickPrompt: (String) -> Unit
+) {
+    AuroraHeroCard(highlighted = state.loadedModel != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AmoledColors.AccentGradient),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFF031525), modifier = Modifier.size(24.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("AndroAIAgent × Apex Infer", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    state.detectedSoc.ifBlank { "Offline-First ARM64 KI-Agent" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AmoledColors.Cyan
+                )
+            }
+        }
+        Text(
+            "Angetrieben von der eingebauten Apex Infer v16 Engine (Runtime-ISA-Dispatch ARMv8.0+ / dotprod / i8mm, optionales Vulkan 1.3 DP4A, striktes PDA JSON-Schema-Decoding & isoliertes seq_id=1 MCP-Routing).",
+            style = MaterialTheme.typography.bodySmall,
+            color = AmoledColors.TextSecondary
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            StatusBadge("52 MCP Tools", AmoledColors.Indigo)
+            StatusBadge("16-KB Aligned", AmoledColors.Emerald)
+            StatusBadge("Zero Cloud", AmoledColors.Cyan)
+            if (state.activeIsaTier.isNotBlank()) {
+                StatusBadge(state.activeIsaTier, AmoledColors.Violet)
+            }
+        }
+        if (state.loadedModel == null && state.settings.engineMode == EngineMode.EMBEDDED_NATIVE) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onOpenModels,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Modell wählen", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onEnableDemo,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Demo testen", fontSize = 12.sp)
+                }
+            }
+        }
+        HorizontalDivider(color = AmoledColors.Border.copy(alpha = 0.7f))
+        Text("Schnellstart", style = MaterialTheme.typography.labelSmall, color = AmoledColors.TextMuted)
+        listOf(
+            "Erstelle eine kurze Tagesübersicht und prüfe meine offenen Todos.",
+            "Setze einen Timer auf 5 Minuten für Tee.",
+            "Suche in meinen Notizen nach wichtigen Fristen."
+        ).forEach { sample ->
+            Surface(
+                onClick = { onQuickPrompt(sample) },
+                shape = RoundedCornerShape(14.dp),
+                color = AmoledColors.SurfaceElevated.copy(alpha = 0.75f),
+                border = BorderStroke(0.75.dp, AmoledColors.Border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(sample, style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = AmoledColors.Cyan, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(
+    msg: ChatMessageItem,
+    onSpeak: () -> Unit,
+    onCopy: () -> Unit
+) {
+    val isUser = msg.role == "user"
+    val timeStr = runCatching {
+        Instant.ofEpochMilli(msg.createdAtMs).atZone(ZoneId.systemDefault()).format(timeFmt)
+    }.getOrDefault("")
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 328.dp),
+            shape = if (isUser) {
+                RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)
+            } else {
+                RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp)
+            },
+            color = if (isUser) Color.Transparent else AmoledColors.Surface,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isUser) AmoledColors.Cyan.copy(alpha = 0.35f) else AmoledColors.Border
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .then(
+                        if (isUser) Modifier.background(AmoledColors.UserBubbleGradient)
+                        else Modifier.background(AmoledColors.Surface)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (!isUser && msg.trace.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        msg.trace.take(3).forEach { step ->
+                            StatusBadge(step.take(28), AmoledColors.Indigo)
+                        }
+                    }
+                }
+                Text(
+                    text = msg.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AmoledColors.TextPrimary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (timeStr.isNotBlank()) {
+                        Text(timeStr, fontSize = 10.sp, color = AmoledColors.TextMuted)
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    if (!isUser) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(onClick = onCopy, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Kopieren", tint = AmoledColors.TextMuted, modifier = Modifier.size(14.dp))
+                            }
+                            IconButton(onClick = onSpeak, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vorlesen", tint = AmoledColors.Cyan, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -90,7 +90,10 @@ data class UiState(
     val benchmarkResult: BenchmarkResult? = null,
     val lastPrefillTps: Double = 0.0,
     val lastDecodeTps: Double = 0.0,
+    val lastEffBwGbS: Double = 0.0,
     val lastPrefixReused: Int = 0,
+    val detectedSoc: String = "",
+    val activeIsaTier: String = "",
     val downloadProgress: DownloadProgress = DownloadProgress(),
     val hfSearchResults: List<HfRepoSummary> = emptyList(),
     val hfExpandedRepo: String? = null,
@@ -158,13 +161,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Initialize native llama.cpp hardware detection & auto-load last active GGUF
+        // Initialize native Apex Infer v16 hardware detection & auto-load last active GGUF
         viewModelScope.launch(Dispatchers.Default) {
             if (NativeLlamaBridge.isNativeAvailable) {
                 runCatching {
                     container.embeddedLlama.ensureInitialized()
                     val sysInfo = container.embeddedLlama.systemInfo()
-                    _state.update { it.copy(hardwareInfo = sysInfo) }
+                    _state.update {
+                        it.copy(
+                            hardwareInfo = sysInfo,
+                            detectedSoc = container.embeddedLlama.detectedSoc,
+                            activeIsaTier = container.embeddedLlama.activeIsaTier
+                        )
+                    }
                 }
             }
             container.repos.models.pruneMissingFiles()
@@ -455,13 +464,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val info = container.embeddedLlama.loadModel(item.filePath, item.displayName)
             updateSettings { it.copy(engineMode = EngineMode.EMBEDDED_NATIVE, activeModelPath = item.filePath, mockMode = false) }
-            _state.update { it.copy(loadedModel = info, isLoadingModel = false) }
-            if (!silent) toast("Bereit: ${info.displayName} (${info.backend})")
+            _state.update {
+                it.copy(
+                    loadedModel = info,
+                    isLoadingModel = false,
+                    detectedSoc = info.soc.ifBlank { it.detectedSoc },
+                    activeIsaTier = info.isaTier.ifBlank { it.activeIsaTier }
+                )
+            }
+            if (!silent) toast("Bereit: ${info.displayName} (${info.backend} · ${info.isaTier.ifBlank { "ARM64" }})")
         } catch (e: Exception) {
             _state.update { it.copy(isLoadingModel = false) }
             if (!silent) toast("Laden fehlgeschlagen: ${e.message}")
         } finally {
             refreshAll()
+        }
+    }
+
+    fun setDoryLoops(loops: Int) {
+        updateSettings { it.copy(doryLoops = loops.coerceIn(1, 4)) }
+        if (_state.value.loadedModel == null) return
+        viewModelScope.launch(Dispatchers.Default) {
+            val updated = container.embeddedLlama.setDoryLoops(loops)
+            if (updated != null) {
+                _state.update { it.copy(loadedModel = updated) }
+                toast("Dory 2.0 Loops: k=${updated.doryLoops}/${updated.doryMaxLoops.coerceAtLeast(4)}")
+            }
         }
     }
 
@@ -498,12 +526,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.isBenchmarking || _state.value.loadedModel == null) return
         _state.update { it.copy(isBenchmarking = true) }
         viewModelScope.launch(Dispatchers.Default) {
-            val res = container.embeddedLlama.benchmark(pp = 256, tg = 64)
+            val res = container.embeddedLlama.benchmark(pp = 128, tg = 32)
             if (res.ok) {
                 container.embeddedLlama.loadedModel?.path?.let { path ->
                     container.repos.models.updateBenchmark(path, res.ppTps, res.tgTps)
                 }
-                toast("Benchmark: pp ${String.format("%.1f", res.ppTps)} · tg ${String.format("%.1f", res.tgTps)} tok/s")
+                val bwNote = if (res.effBwGbS > 0.1) " · ${String.format("%.1f", res.effBwGbS)} GB/s" else ""
+                toast("Benchmark: pp ${String.format("%.1f", res.ppTps)} · tg ${String.format("%.1f", res.tgTps)} tok/s$bwNote")
             } else {
                 toast("Benchmark Fehler: ${res.error}")
             }
@@ -512,7 +541,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isBenchmarking = false,
                     benchmarkResult = res,
                     lastPrefillTps = if (res.ok) res.ppTps else it.lastPrefillTps,
-                    lastDecodeTps = if (res.ok) res.tgTps else it.lastDecodeTps
+                    lastDecodeTps = if (res.ok) res.tgTps else it.lastDecodeTps,
+                    lastEffBwGbS = if (res.ok && res.effBwGbS > 0.0) res.effBwGbS else it.lastEffBwGbS,
+                    activeIsaTier = res.isaTier.ifBlank { it.activeIsaTier }
                 )
             }
             refreshAll()

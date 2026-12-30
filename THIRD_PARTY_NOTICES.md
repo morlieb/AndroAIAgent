@@ -5,9 +5,9 @@ This project builds on or references the following third-party open-source softw
 ## Bundled / Submodule Source Dependencies
 | Component | Source | Pinned Commit / Version | License |
 | :--- | :--- | :--- | :--- |
-| **llama.cpp** (incl. `ggml` & Arm KleidiAI integration) | https://github.com/ggml-org/llama.cpp | `ca717f3052fc52acb9c0849df901ced6dab34150` | MIT License |
+| **Apex Infer** (modular ARM64 + optional Vulkan 1.3 DP4A engine, pure-C ABI) | https://github.com/morlieb/apex-infer | `6e8fcd412c81e467ba39a8ebfa895e6006dbe8f5` (v16) | Apache License 2.0 |
 
-*(Included as a Git submodule at `third_party/llama.cpp` — not vendored in duplicate. Run `git submodule update --init --recursive` after cloning.)*
+*(Included as a Git submodule at `third_party/apex-infer` — not vendored in duplicate. Run `git submodule update --init --recursive` after cloning.)*
 
 ## Android & JVM Libraries
 | Library | License |

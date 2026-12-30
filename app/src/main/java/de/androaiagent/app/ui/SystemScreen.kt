@@ -1,0 +1,567 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package de.androaiagent.app.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import de.androaiagent.app.core.agent.ApprovalRequest
+import de.androaiagent.app.core.config.EngineMode
+import de.androaiagent.app.core.models.HuggingFaceHub
+import de.androaiagent.app.core.security.HitlMode
+import de.androaiagent.app.core.security.NetworkMode
+import de.androaiagent.app.data.ChatMessageItem
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+
+@Composable
+fun LockScreen(onUnlockClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AmoledColors.Background),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+            border = BorderStroke(1.dp, AmoledColors.Border),
+            modifier = Modifier.padding(24.dp).fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = AmoledColors.Cyan.copy(alpha = 0.15f),
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Fingerprint, contentDescription = null, tint = AmoledColors.Cyan, modifier = Modifier.size(34.dp))
+                    }
+                }
+                Text("AndroAIAgent", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Biometrisch geschützter On-Device-Agent",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AmoledColors.TextMuted
+                )
+                Button(
+                    onClick = onUnlockClick,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.LockOpen, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Entsperren")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ApprovalBottomSheet(
+    req: ApprovalRequest,
+    onResult: (Boolean, String?) -> Unit
+) {
+    val formattedArgs = remember(req) { org.json.JSONObject(req.args).toString(2) }
+    var editMode by remember(req) { mutableStateOf(false) }
+    var editedJson by remember(req) { mutableStateOf(formattedArgs) }
+
+    ModalBottomSheet(
+        onDismissRequest = { onResult(false, null) },
+        containerColor = AmoledColors.Surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = AmoledColors.Border) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = CircleShape,
+                    color = (if (req.tainted || req.sensitive) AmoledColors.Amber else AmoledColors.Cyan).copy(alpha = 0.15f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (req.tainted || req.sensitive) Icons.Default.Warning else Icons.Default.VerifiedUser,
+                            contentDescription = null,
+                            tint = if (req.tainted || req.sensitive) AmoledColors.Amber else AmoledColors.Cyan
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (req.lang == "de") "Aktion freigeben" else "Approve Action",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text(req.toolName, style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                }
+                StatusBadge(if (req.sensitive) "SENSITIV" else "WRITE", if (req.sensitive) AmoledColors.Crimson else AmoledColors.Amber)
+            }
+
+            if (req.tainted || req.warning.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmoledColors.Amber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, AmoledColors.Amber.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        req.warning.ifBlank { "Taint-Schutz aktiv: Externer / geteilter Inhalt im Kontext (Privilege-Drop aktiv). Parameter genau prüfen!" },
+                        fontSize = 12.sp,
+                        color = AmoledColors.Amber,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            Text(req.preview, style = MaterialTheme.typography.bodyMedium, color = AmoledColors.TextSecondary)
+
+            if (editMode) {
+                OutlinedTextField(
+                    value = editedJson,
+                    onValueChange = { editedJson = it },
+                    label = { Text("Argumente (JSON)") },
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp)
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmoledColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, AmoledColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        formattedArgs,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = AmoledColors.TextSecondary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            TextButton(onClick = { editMode = !editMode }) {
+                Icon(if (editMode) Icons.Default.Visibility else Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (editMode) "Vorschau" else "Parameter bearbeiten")
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { onResult(false, null) },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (req.lang == "de") "Ablehnen" else "Deny")
+                }
+                Button(
+                    onClick = { onResult(true, if (editMode) editedJson else null) },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (req.lang == "de") "Ausführen" else "Approve")
+                }
+            }
+        }
+    }
+}
+
+// ── TAB 0: CHAT & AGENT CONSOLE ──────────────────────────────────────────────
+
+
+@Composable
+fun SystemTab(
+    state: UiState,
+    vm: MainViewModel,
+    onExportBackup: (String) -> Unit,
+    onImportBackup: (String) -> Unit,
+    onRequestContactsPerm: () -> Unit = {},
+    onPickSafFolder: () -> Unit = {},
+    initialSection: Int = 0
+) {
+    var section by remember(initialSection) { mutableIntStateOf(initialSection) } // 0=Cron & Tasks, 1=14T Pro & HyperOS, 2=Sicherheit & Backup, 3=Externe API, 4=MCP & Tools
+    var showCronSheet by remember { mutableStateOf(false) }
+    var backupPass by remember { mutableStateOf("") }
+    var apiUrlInput by remember(state.settings.baseUrl) { mutableStateOf(state.settings.baseUrl) }
+    var apiKeyInput by remember { mutableStateOf("") }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Cron & Tasks", "14T Pro & HyperOS", "Sicherheit & Backup", "Externe API", "MCP & Tools", "Jobs ⚡").forEachIndexed { i, lbl ->
+                        FilterChip(selected = section == i, onClick = { section = i }, label = { Text(lbl, fontSize = 12.sp) })
+                    }
+                }
+            }
+
+            when (section) {
+                5 -> {
+                    item { JobQueueSection(state = state, vm = vm) }
+                }
+                4 -> {
+                    item {
+                        McpToolsSection(
+                            state = state,
+                            vm = vm,
+                            onRequestContactsPerm = onRequestContactsPerm,
+                            onPickSafFolder = onPickSafFolder
+                        )
+                    }
+                }
+                0 -> {
+                    item { Text("Cronjobs (${state.cronJobs.size})", style = MaterialTheme.typography.titleMedium) }
+                    if (state.cronJobs.isEmpty()) {
+                        item { EmptyCard("Noch keine Cronjobs. Tippe auf + für tägliche Briefings, Abgleiche oder Erinnerungen.") }
+                    } else {
+                        items(state.cronJobs, key = { it.id }) { job ->
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                                border = BorderStroke(1.dp, AmoledColors.Border)
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(job.name, style = MaterialTheme.typography.titleMedium)
+                                            Text("${job.schedule} · ${job.actionType}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
+                                        }
+                                        Switch(checked = job.enabled, onCheckedChange = { vm.toggleCron(job) })
+                                    }
+                                    if (job.lastStatus.isNotBlank()) {
+                                        Text("Letzter Lauf: ${job.lastStatus}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(onClick = { vm.runCronNow(job) }, shape = RoundedCornerShape(12.dp)) { Text("Jetzt ausführen", fontSize = 12.sp) }
+                                        TextButton(onClick = { vm.deleteCron(job) }) { Text("Löschen", color = AmoledColors.Crimson, fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.tasks.isNotEmpty()) {
+                        item { Text("Langlauf-Tasks (${state.tasks.size})", style = MaterialTheme.typography.titleMedium) }
+                        items(state.tasks, key = { it.id }) { task ->
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                                border = BorderStroke(1.dp, AmoledColors.Border)
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(task.goal, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                        StatusBadge(task.status, if (task.status == "completed") AmoledColors.Emerald else AmoledColors.Amber)
+                                    }
+                                    Text("Schritt ${task.step}/${task.maxSteps}", style = MaterialTheme.typography.bodySmall)
+                                    if (task.status.startsWith("paused")) {
+                                        Button(onClick = { vm.resumeTask(task.id) }, shape = RoundedCornerShape(12.dp)) { Text("Fortsetzen") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    item {
+                        val tel = state.telemetry
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Telemetrie · ${tel.deviceModel}", style = MaterialTheme.typography.titleMedium)
+                                val tempStr = if (!tel.temperatureC.isNaN()) "${String.format("%.1f", tel.temperatureC)}°C" else "n/a"
+                                Text("Akku: ${tel.batteryPercent}% · Temp: $tempStr · Laden: ${if (tel.isCharging) "Ja" else "Nein"}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
+                                Text("RAM frei: ${tel.availRamMb / 1024.0} GB / ${tel.totalRamMb / 1024.0} GB".let {
+                                    "RAM frei: ${String.format("%.1f", tel.availRamMb / 1024.0)} / ${String.format("%.1f", tel.totalRamMb / 1024.0)} GB"
+                                }, style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusBadge(if (tel.ignoringBatteryOpt) "Akku OK" else "Akku-Opt!", if (tel.ignoringBatteryOpt) AmoledColors.Emerald else AmoledColors.Amber)
+                                    StatusBadge(if (tel.canExactAlarms) "Alarm OK" else "Exakt-Alarm!", if (tel.canExactAlarms) AmoledColors.Emerald else AmoledColors.Amber)
+                                    StatusBadge(if (tel.hasCalendarWrite) "Kalender OK" else "Kalender?", if (tel.hasCalendarWrite) AmoledColors.Emerald else AmoledColors.Amber)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("HyperOS 2/3 Setup-Assistent", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Damit Timer, Cronjobs und GGUF-Downloads im Hintergrund nie beendet werden:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                OutlinedButton(onClick = { vm.openBatterySettings() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text("1. Akku-Optimierung auf 'Keine Beschränkung'")
+                                }
+                                OutlinedButton(onClick = { vm.openAutostartSettings() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text("2. HyperOS Autostart aktivieren")
+                                }
+                                OutlinedButton(onClick = { vm.openExactAlarmSettings() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text("3. Exakte Alarme & Erinnerungen erlauben")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        val cfg = state.settings
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Sprache & Agent-Verhalten", style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("auto" to "Auto DE/EN", "de" to "Deutsch", "en" to "English").forEach { (code, lbl) ->
+                                        FilterChip(selected = cfg.lang == code, onClick = { vm.updateSettings { it.copy(lang = code) } }, label = { Text(lbl, fontSize = 12.sp) })
+                                    }
+                                }
+                                ToggleRow("Thermisches Pacing (40°C / 43.5°C)", cfg.thermalPacingEnabled) { v -> vm.updateSettings { it.copy(thermalPacingEnabled = v) } }
+                                ToggleRow("Android-Kalender bidirektional syncen", cfg.syncAndroidCalendar) { v -> vm.updateSettings { it.copy(syncAndroidCalendar = v) } }
+                                ToggleRow("Token-Streaming im Chat", cfg.streamEnabled) { v -> vm.updateSettings { it.copy(streamEnabled = v) } }
+                                ToggleRow("Fast-Path (0-Latenz Timer/Notiz)", cfg.fastPathEnabled) { v -> vm.updateSettings { it.copy(fastPathEnabled = v) } }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
+                    item {
+                        val cfg = state.settings
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Härtung & HITL-Freigabe", style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    HitlMode.entries.forEach { m ->
+                                        FilterChip(selected = cfg.hitlMode == m, onClick = { vm.setHitlMode(m) }, label = { Text(m.name, fontSize = 11.sp) })
+                                    }
+                                }
+                                ToggleRow("Biometrische App-Sperre", cfg.biometricAppLock) { v -> vm.updateSettings { it.copy(biometricAppLock = v) } }
+                                ToggleRow("Biometrie bei sensitiven Aktionen", cfg.biometricSensitiveHitl) { v -> vm.updateSettings { it.copy(biometricSensitiveHitl = v) } }
+                                ToggleRow("Screenshot-Schutz (FLAG_SECURE)", cfg.privacyFlagSecure) { v -> vm.updateSettings { it.copy(privacyFlagSecure = v) } }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Verschlüsseltes Backup (PBKDF2 + AES-256-GCM)", style = MaterialTheme.typography.titleMedium)
+                                OutlinedTextField(
+                                    value = backupPass,
+                                    onValueChange = { backupPass = it },
+                                    label = { Text("Passphrase (min. 6 Zeichen)") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { onExportBackup(backupPass) }, enabled = backupPass.length >= 6, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                                        Text("Exportieren")
+                                    }
+                                    OutlinedButton(onClick = { onImportBackup(backupPass) }, enabled = backupPass.length >= 6, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                                        Text("Importieren")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, if (state.auditChainOk) AmoledColors.Emerald.copy(alpha = 0.5f) else AmoledColors.Crimson)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("SHA-256 Audit-Chain", style = MaterialTheme.typography.titleMedium)
+                                    StatusBadge(if (state.auditChainOk) "VERIFIZIERT (${state.auditCount})" else "MANIPULATION!", if (state.auditChainOk) AmoledColors.Emerald else AmoledColors.Crimson)
+                                }
+                                state.auditEntries.take(8).forEach { e ->
+                                    Text(
+                                        "#${e.seq} ${e.toolName} [${e.policyDecision}] · ${e.entryHash.take(12)}…",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.5.sp,
+                                        color = AmoledColors.TextMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    item {
+                        val cfg = state.settings
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Optional: Externer OpenAI-Server (LAN / Tailscale)", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Standardmäßig läuft alles lokal über die eingebaute Apex Infer v16 Engine (ARMv8.0+ runtime dotprod/i8mm + optionales Vulkan 1.3 DP4A). Optional kannst du hier einen lokalen OpenAI-kompatiblen Server anbinden:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                OutlinedTextField(
+                                    value = apiUrlInput,
+                                    onValueChange = { apiUrlInput = it },
+                                    label = { Text("Base URL (z.B. http://127.0.0.1:8080/v1)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    NetworkMode.entries.forEach { m ->
+                                        FilterChip(selected = cfg.networkMode == m, onClick = { vm.setNetworkMode(m) }, label = { Text(m.name.take(9), fontSize = 10.5.sp) })
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = apiKeyInput,
+                                    onValueChange = { apiKeyInput = it },
+                                    label = { Text(if (cfg.hasApiKey) "API-Key (gespeichert ✓ — neu zum Überschreiben)" else "API-Key (optional)") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            vm.updateSettings { it.copy(baseUrl = apiUrlInput, engineMode = EngineMode.EXTERNAL_OPENAI_API, mockMode = false) }
+                                            if (apiKeyInput.isNotBlank()) { vm.saveApiKey(apiKeyInput); apiKeyInput = "" }
+                                            vm.testConnection()
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Speichern & Testen") }
+                                }
+                                Text("Status: ${state.connectionStatus}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (section == 0) {
+            FloatingActionButton(
+                onClick = { showCronSheet = true },
+                containerColor = AmoledColors.Cyan,
+                contentColor = Color(0xFF031525),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp)
+            ) {
+                Icon(Icons.Default.AddAlarm, contentDescription = "Cronjob erstellen")
+            }
+        }
+    }
+
+    if (showCronSheet) {
+        CronCreatorSheet(
+            onDismiss = { showCronSheet = false },
+            onAdd = { name, sched, action, payload -> vm.addCron(name, sched, action, payload); showCronSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun CronCreatorSheet(
+    onDismiss: () -> Unit,
+    onAdd: (String, String, String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var schedule by remember { mutableStateOf("daily 08:00") }
+    var actionType by remember { mutableStateOf("daily_briefing") }
+    var payload by remember { mutableStateOf("") }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AmoledColors.Surface) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Neuer Cronjob", style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name (z.B. Morgen-Briefing)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = schedule, onValueChange = { schedule = it }, label = { Text("Zeitplan (daily 08:00 / every 60m / weekdays 07:30)") }, modifier = Modifier.fillMaxWidth())
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("daily_briefing", "reconcile", "auto_plan", "remind", "agent_goal").forEach { a ->
+                    FilterChip(selected = actionType == a, onClick = { actionType = a }, label = { Text(a, fontSize = 11.sp) })
+                }
+            }
+            if (actionType == "remind" || actionType == "agent_goal") {
+                OutlinedTextField(value = payload, onValueChange = { payload = it }, label = { Text("Text / Agent-Ziel") }, modifier = Modifier.fillMaxWidth())
+            }
+            Button(
+                onClick = { onAdd(name, schedule, actionType, payload) },
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Cronjob speichern") }
+        }
+    }
+}
+
