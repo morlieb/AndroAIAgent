@@ -36,7 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.androaiagent.app.core.agent.SchemaProtocol
 import de.androaiagent.app.core.config.EngineMode
+import de.androaiagent.app.core.security.ApprovalTier
 import de.androaiagent.app.data.ChatMessageItem
 import java.time.Instant
 import java.time.ZoneId
@@ -62,6 +64,7 @@ fun ChatTab(
 ) {
     var input by remember { mutableStateOf("") }
     var showTurnConfig by remember { mutableStateOf(false) }
+    var showTierConfig by remember { mutableStateOf(false) }
     var customTurnsInput by remember(state.settings.maxSteps) { mutableStateOf(state.settings.maxSteps.toString()) }
     val listState = rememberLazyListState()
     val context = LocalContext.current
@@ -208,12 +211,30 @@ fun ChatTab(
                 pulse = state.isBusy
             )
             // Clickable Turn Limit badge
-            Box(modifier = Modifier.clickable { showTurnConfig = !showTurnConfig }) {
+            Box(modifier = Modifier.clickable {
+                showTurnConfig = !showTurnConfig
+                if (showTurnConfig) showTierConfig = false
+            }) {
                 StatusBadge(
                     if (state.isBusy && ctx.currentStep > 0) "Turn ${ctx.currentStep}/${ctx.maxSteps} ▾"
                     else "Max ${state.settings.maxSteps} Turns ▾",
                     AmoledColors.Violet
                 )
+            }
+            // Clickable Approval Tier badge (Freigabestufe 0–4)
+            val activeTier = state.settings.resolvedApprovalTier()
+            val tierBadgeColor = when (activeTier) {
+                ApprovalTier.STRICT -> AmoledColors.Cyan
+                ApprovalTier.PRODUCTIVITY -> AmoledColors.Emerald
+                ApprovalTier.DEVICE -> AmoledColors.Indigo
+                ApprovalTier.FULL -> AmoledColors.Amber
+                ApprovalTier.UNRESTRICTED -> AmoledColors.Crimson
+            }
+            Box(modifier = Modifier.clickable {
+                showTierConfig = !showTierConfig
+                if (showTierConfig) showTurnConfig = false
+            }) {
+                StatusBadge("${activeTier.shortDe} ▾", tierBadgeColor)
             }
             // Context window utilization badge
             StatusBadge(
@@ -356,6 +377,55 @@ fun ChatTab(
             }
         }
 
+        // Expandable Approval Tier Configurator (Stufe 0–4)
+        AnimatedVisibility(visible = showTierConfig) {
+            val activeTier = state.settings.resolvedApprovalTier()
+            val tierColor = when (activeTier) {
+                ApprovalTier.STRICT -> AmoledColors.Cyan
+                ApprovalTier.PRODUCTIVITY -> AmoledColors.Emerald
+                ApprovalTier.DEVICE -> AmoledColors.Indigo
+                ApprovalTier.FULL -> AmoledColors.Amber
+                ApprovalTier.UNRESTRICTED -> AmoledColors.Crimson
+            }
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                border = BorderStroke(1.dp, tierColor.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Freigabestufe wählen (0–4)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
+                        StatusBadge(activeTier.shortDe, tierColor)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ApprovalTier.entries.forEach { t ->
+                            FilterChip(
+                                selected = activeTier == t,
+                                onClick = {
+                                    vm.setApprovalTier(t)
+                                    showTierConfig = false
+                                },
+                                label = { Text(t.shortDe, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Text(
+                        activeTier.descDe,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (activeTier == ApprovalTier.UNRESTRICTED) AmoledColors.Crimson else AmoledColors.TextSecondary
+                    )
+                }
+            }
+        }
+
         // Active tasks / timers mini bar
         val activeTimers = state.timers.filter { it.status == "active" }
         val activeTask = state.tasks.firstOrNull {
@@ -437,12 +507,16 @@ fun ChatTab(
             }
 
             items(state.messages, key = { it.id }) { msg ->
+                val displayMsg = if (msg.role != "user") {
+                    SchemaProtocol.unwrapRawFinalAnswerIfPresent(msg.text)
+                } else msg.text
                 ChatBubble(
                     msg = msg,
-                    onSpeak = { vm.speakText(msg.text) },
+                    displayText = displayMsg,
+                    onSpeak = { vm.speakText(displayMsg) },
                     onCopy = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("AndroAIAgent", msg.text))
+                        cm?.setPrimaryClip(ClipData.newPlainText("AndroAIAgent", displayMsg))
                     }
                 )
             }
@@ -463,9 +537,10 @@ fun ChatTab(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             StreamingIndicator(state.liveStatus)
-                            if (state.streamingText.isNotBlank()) {
+                            val previewText = SchemaProtocol.formatStreamingPreview(state.streamingText)
+                            if (previewText.isNotBlank()) {
                                 Text(
-                                    state.streamingText,
+                                    previewText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AmoledColors.TextPrimary
                                 )
@@ -686,6 +761,7 @@ private fun OnboardingWelcomeCard(
 @Composable
 private fun ChatBubble(
     msg: ChatMessageItem,
+    displayText: String = msg.text,
     onSpeak: () -> Unit,
     onCopy: () -> Unit
 ) {
@@ -731,7 +807,7 @@ private fun ChatBubble(
                     }
                 }
                 Text(
-                    text = msg.text,
+                    text = displayText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = AmoledColors.TextPrimary
                 )

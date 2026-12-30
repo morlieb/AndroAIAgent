@@ -630,8 +630,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(isBusy = true, liveStatus = "…", streamingText = "", pendingSharedContext = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            if (_state.value.settings.engineMode == EngineMode.EMBEDDED_NATIVE) {
-                AgentForegroundService.startOrUpdate(app, "AndroAIAgent", "Lokale Inferenz läuft…")
+            val mode = _state.value.settings.engineMode
+            if (mode == EngineMode.EMBEDDED_NATIVE || mode == EngineMode.EXTERNAL_OPENAI_API) {
+                val msg = if (mode == EngineMode.EXTERNAL_OPENAI_API) "Cloud-Agent läuft…" else "Lokale Inferenz läuft…"
+                AgentForegroundService.startOrUpdate(app, "AndroAIAgent", msg)
             }
             try {
                 val hint = currentModelHint(_state.value.settings)
@@ -690,10 +692,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = _state.value.activeSessionId.ifBlank { "default" }
         _state.update { it.copy(isBusy = true, liveStatus = if (extraTurns > 0) "Fortsetzen (+$extraTurns Turns)…" else "Resuming…") }
         viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val mode = _state.value.settings.engineMode
+            if (mode == EngineMode.EMBEDDED_NATIVE || mode == EngineMode.EXTERNAL_OPENAI_API) {
+                val msg = if (mode == EngineMode.EXTERNAL_OPENAI_API) "Cloud-Agent wird fortgesetzt…" else "Lokaler Agent wird fortgesetzt…"
+                AgentForegroundService.startOrUpdate(app, "AndroAIAgent", msg)
+            }
             try {
                 val resp = container.agentEngine.resumeTask(taskId, extraSteps = extraTurns)
                 container.repos.chat.append("assistant", resp.reply, resp.trace.map { it.message }, sessionId = sessionId)
             } finally {
+                AgentForegroundService.stop(app)
                 _state.update { it.copy(isBusy = false, liveStatus = "", streamingText = "") }
                 refreshAll()
             }
@@ -1082,7 +1091,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openExactAlarmSettings() = container.androidBridge.openExactAlarmSettings()
 
     fun setNetworkMode(mode: NetworkMode) = updateSettings { it.copy(networkMode = mode) }
-    fun setHitlMode(mode: HitlMode) = updateSettings { it.copy(hitlMode = mode) }
+    fun setApprovalTier(tier: de.androaiagent.app.core.security.ApprovalTier) {
+        val syncedHitl = if (tier == de.androaiagent.app.core.security.ApprovalTier.STRICT) HitlMode.CONFIRM else HitlMode.AUTO
+        container.policy.approvalTier = tier
+        updateSettings { it.copy(approvalTier = tier, hitlMode = syncedHitl) }
+        toast("Freigabestufe: ${tier.titleDe}")
+    }
+    fun setHitlMode(mode: HitlMode) = setApprovalTier(de.androaiagent.app.core.security.ApprovalTier.fromHitlMode(mode))
 
     // --- v2.1 Progressive MCP & Stage-1 Android Adapters ---
     fun refreshMcpAndPermissions() {

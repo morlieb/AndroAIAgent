@@ -14,6 +14,7 @@ import de.androaiagent.app.core.agent.ToolResult
 import de.androaiagent.app.core.agent.ToolSpec
 import de.androaiagent.app.core.device.DeviceProfiles
 import de.androaiagent.app.core.i18n.I18n
+import de.androaiagent.app.core.security.ActionTier
 import de.androaiagent.app.core.security.PermissionLevel
 import de.androaiagent.app.data.AgentRepositories
 import java.time.Instant
@@ -38,6 +39,7 @@ object BuiltInTools {
                 name = "set_timer",
                 category = "timer",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Startet AlarmManager-Timer (duration_seconds, label).",
                 descriptionEn = "Starts an AlarmManager countdown timer (duration_seconds, label).",
                 params = listOf(
@@ -95,6 +97,7 @@ object BuiltInTools {
                 name = "cancel_timer",
                 category = "timer",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Bricht einen aktiven Timer per ID, Label oder 'latest' ab.",
                 descriptionEn = "Cancels an active timer by ID, label, or 'latest'.",
                 params = listOf(ToolParam("timer_id", "string", required = true, maxLength = 100)),
@@ -115,6 +118,7 @@ object BuiltInTools {
                 name = "create_note",
                 category = "notes",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Erstellt eine lokale Markdown-Notiz (title, content, tags?).",
                 descriptionEn = "Creates a sandboxed Markdown note (title, content, tags?).",
                 params = listOf(
@@ -142,6 +146,7 @@ object BuiltInTools {
                 name = "append_note",
                 category = "notes",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Hängt Text an bestehende Notiz an (note_ref, content).",
                 descriptionEn = "Appends text to an existing note (note_ref, content).",
                 params = listOf(
@@ -202,6 +207,7 @@ object BuiltInTools {
                 name = "add_todo",
                 category = "todos",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Fügt Todo hinzu (title, due_date?, priority?, category?).",
                 descriptionEn = "Adds a todo item (title, due_date?, priority?, category?).",
                 params = listOf(
@@ -251,6 +257,7 @@ object BuiltInTools {
                 name = "complete_todo",
                 category = "todos",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Markiert ein Todo als erledigt (todo_ref).",
                 descriptionEn = "Marks a todo as done (todo_ref).",
                 params = listOf(ToolParam("todo_ref", "string", required = true, maxLength = 160)),
@@ -268,6 +275,7 @@ object BuiltInTools {
                 name = "update_todo",
                 category = "todos",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Aktualisiert Frist/Priorität/Status eines Todos.",
                 descriptionEn = "Updates due date/priority/status of a todo.",
                 params = listOf(
@@ -342,6 +350,7 @@ object BuiltInTools {
                 name = "create_calendar_event",
                 category = "calendar",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Erstellt Kalendereintrag (title, start_iso='YYYY-MM-DD HH:MM', duration_min, location?).",
                 descriptionEn = "Creates calendar event (title, start_iso='YYYY-MM-DD HH:MM', duration_min, location?).",
                 params = listOf(
@@ -417,6 +426,7 @@ object BuiltInTools {
                 name = "delete_calendar_event",
                 category = "calendar",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.SENSITIVE_EXTERNAL,
                 descriptionDe = "Löscht einen lokalen Termin per ID oder Titel.",
                 descriptionEn = "Deletes a local event by ID or title.",
                 params = listOf(ToolParam("event_ref", "string", required = true, maxLength = 140)),
@@ -453,6 +463,7 @@ object BuiltInTools {
                 name = "create_cron_job",
                 category = "cron",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Legt wiederkehrenden Cronjob an (name, schedule, action_type, payload?).",
                 descriptionEn = "Creates a recurring cron job (name, schedule, action_type, payload?).",
                 params = listOf(
@@ -499,6 +510,8 @@ object BuiltInTools {
                 name = "delete_cron_job",
                 category = "cron",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                sensitive = true,
+                actionTier = ActionTier.SENSITIVE_EXTERNAL,
                 descriptionDe = "Löscht einen Cronjob per ID oder Name.",
                 descriptionEn = "Deletes a cron job by ID or name.",
                 params = listOf(ToolParam("job_ref", "string", required = true, maxLength = 100)),
@@ -554,6 +567,7 @@ object BuiltInTools {
                 name = "add_habit",
                 category = "habits",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Legt eine Gewohnheit mit Streak-Tracker an.",
                 descriptionEn = "Creates a habit with streak tracking.",
                 params = listOf(
@@ -574,6 +588,7 @@ object BuiltInTools {
                 name = "check_in_habit",
                 category = "habits",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Hakt eine Gewohnheit für heute ab (erhöht Streak).",
                 descriptionEn = "Checks in a habit for today (increments streak).",
                 params = listOf(ToolParam("habit_ref", "string", required = true, maxLength = 100)),
@@ -609,6 +624,7 @@ object BuiltInTools {
                 name = "memory_save",
                 category = "memory",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Speichert einen persönlichen Fakt dauerhaft (key, value).",
                 descriptionEn = "Stores a persistent personal memory fact (key, value).",
                 params = listOf(
@@ -735,6 +751,7 @@ object BuiltInTools {
                 name = "android_notify",
                 category = "android",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Zeigt lokale Android-Benachrichtigung.",
                 descriptionEn = "Shows a local Android notification.",
                 params = listOf(
@@ -755,6 +772,7 @@ object BuiltInTools {
                 name = "android_speak",
                 category = "android",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Liest Text per Offline-Android-TTS vor.",
                 descriptionEn = "Reads text aloud using offline Android TTS.",
                 params = listOf(ToolParam("text", "string", required = true, maxLength = 600)),
@@ -789,6 +807,7 @@ object BuiltInTools {
                 name = "android_clipboard_write",
                 category = "android",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Kopiert Text in die Android-Zwischenablage.",
                 descriptionEn = "Writes text to the Android clipboard.",
                 params = listOf(ToolParam("text", "string", required = true, maxLength = 2000)),
@@ -806,18 +825,28 @@ object BuiltInTools {
                 name = "android_native_alarm",
                 category = "android",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
-                descriptionDe = "Setzt einen nativen Android-Wecker (hour, minute, label).",
-                descriptionEn = "Sets a native Android Clock alarm (hour, minute, label).",
+                actionTier = ActionTier.DEVICE_SYSTEM,
+                descriptionDe = "Setzt direkt einen nativen Android-Wecker (hour, minute, label, skip_ui=true ohne Rückfrage-UI).",
+                descriptionEn = "Sets a native Android Clock alarm directly (hour, minute, label, skip_ui=true skips confirmation UI).",
                 params = listOf(
                     ToolParam("hour", "integer", required = true, minInt = 0, maxInt = 23),
                     ToolParam("minute", "integer", required = true, minInt = 0, maxInt = 59),
-                    ToolParam("label", "string", defaultValue = "", maxLength = 100)
+                    ToolParam("label", "string", defaultValue = "", maxLength = 100),
+                    ToolParam("skip_ui", "boolean", required = false, defaultValue = true)
                 ),
                 keywordsDe = listOf("wecker", "alarm", "uhr"),
                 keywordsEn = listOf("alarm", "clock", "wake"),
                 handler = { args, _ ->
-                    val ok = android.launchNativeAlarm((args["hour"] as? Int) ?: 7, (args["minute"] as? Int) ?: 0, (args["label"] as? String).orEmpty())
-                    ToolResult(ok, if (ok) "Opened native Clock alarm intent." else "No Clock app handled intent.")
+                    val hour = (args["hour"] as? Int) ?: 7
+                    val minute = (args["minute"] as? Int) ?: 0
+                    val skipUi = (args["skip_ui"] as? Boolean) ?: true
+                    val ok = android.launchNativeAlarm(hour, minute, (args["label"] as? String).orEmpty(), skipUi = skipUi)
+                    val hhmm = String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+                    ToolResult(
+                        ok,
+                        if (ok) "Native Clock alarm set ($hhmm, skip_ui=$skipUi)."
+                        else "No Clock app handled intent."
+                    )
                 }
             )
         )
@@ -827,17 +856,25 @@ object BuiltInTools {
                 name = "android_native_timer",
                 category = "android",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
-                descriptionDe = "Startet einen nativen Android-Uhr-Timer.",
-                descriptionEn = "Starts a native Android Clock timer.",
+                actionTier = ActionTier.DEVICE_SYSTEM,
+                descriptionDe = "Startet direkt einen nativen Android-Uhr-Timer (skip_ui=true ohne Rückfrage-UI; für stillen In-App-Timer nutze set_timer).",
+                descriptionEn = "Starts a native Android Clock timer directly (skip_ui=true skips confirmation UI; use set_timer for silent in-app AlarmManager timer).",
                 params = listOf(
                     ToolParam("duration_seconds", "integer", required = true, minInt = 1, maxInt = 86400),
-                    ToolParam("label", "string", defaultValue = "", maxLength = 100)
+                    ToolParam("label", "string", defaultValue = "", maxLength = 100),
+                    ToolParam("skip_ui", "boolean", required = false, defaultValue = true)
                 ),
                 keywordsDe = listOf("uhr", "nativer", "timer"),
                 keywordsEn = listOf("clock", "native", "timer"),
                 handler = { args, _ ->
-                    val ok = android.launchNativeClockTimer((args["duration_seconds"] as? Int) ?: 60, (args["label"] as? String).orEmpty())
-                    ToolResult(ok, if (ok) "Opened native Clock timer intent." else "No Clock app handled intent.")
+                    val dur = (args["duration_seconds"] as? Int) ?: 60
+                    val skipUi = (args["skip_ui"] as? Boolean) ?: true
+                    val ok = android.launchNativeClockTimer(dur, (args["label"] as? String).orEmpty(), skipUi = skipUi)
+                    ToolResult(
+                        ok,
+                        if (ok) "Native Clock timer started (${I18n.formatDuration(dur)}, skip_ui=$skipUi)."
+                        else "No Clock app handled intent."
+                    )
                 }
             )
         )

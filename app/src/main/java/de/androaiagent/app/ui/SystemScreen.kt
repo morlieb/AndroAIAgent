@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import de.androaiagent.app.core.agent.ApprovalRequest
 import de.androaiagent.app.core.config.EngineMode
 import de.androaiagent.app.core.models.HuggingFaceHub
+import de.androaiagent.app.core.security.ActionTier
+import de.androaiagent.app.core.security.ApprovalTier
 import de.androaiagent.app.core.security.HitlMode
 import de.androaiagent.app.core.security.NetworkMode
 import de.androaiagent.app.data.ChatMessageItem
@@ -132,7 +134,10 @@ fun ApprovalBottomSheet(
                     )
                     Text(req.toolName, style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
                 }
-                StatusBadge(if (req.sensitive) "SENSITIV" else "WRITE", if (req.sensitive) AmoledColors.Crimson else AmoledColors.Amber)
+                StatusBadge(
+                    if (req.sensitive) "${req.actionTier.labelDe} · SENSITIV" else req.actionTier.labelDe,
+                    if (req.sensitive) AmoledColors.Crimson else AmoledColors.Amber
+                )
             }
 
             if (req.tainted || req.warning.isNotBlank()) {
@@ -465,13 +470,93 @@ fun SystemTab(
                             colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
                             border = BorderStroke(1.dp, AmoledColors.Border)
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Härtung & HITL-Freigabe", style = MaterialTheme.typography.titleMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    HitlMode.entries.forEach { m ->
-                                        FilterChip(selected = cfg.hitlMode == m, onClick = { vm.setHitlMode(m) }, label = { Text(m.name, fontSize = 11.sp) })
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                val activeTier = cfg.resolvedApprovalTier()
+                                val tierColor = when (activeTier) {
+                                    ApprovalTier.STRICT -> AmoledColors.Cyan
+                                    ApprovalTier.PRODUCTIVITY -> AmoledColors.Emerald
+                                    ApprovalTier.DEVICE -> AmoledColors.Indigo
+                                    ApprovalTier.FULL -> AmoledColors.Amber
+                                    ApprovalTier.UNRESTRICTED -> AmoledColors.Crimson
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Freigabestufensystem (Stufe 0–4)", style = MaterialTheme.typography.titleMedium)
+                                    StatusBadge(activeTier.shortDe, tierColor)
+                                }
+                                Text(
+                                    "Alle Aktionen bis zur gewählten Stufe laufen automatisch ohne Nutzerbestätigung. Höhere Stufen fragen weiterhin über das Freigabe-Sheet nach.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ApprovalTier.entries.forEach { t ->
+                                        FilterChip(
+                                            selected = activeTier == t,
+                                            onClick = { vm.setApprovalTier(t) },
+                                            label = { Text(t.shortDe, fontSize = 11.sp) }
+                                        )
                                     }
                                 }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = AmoledColors.SurfaceElevated,
+                                    border = BorderStroke(1.dp, tierColor.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(activeTier.titleDe, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tierColor)
+                                        Text(activeTier.descDe, style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                                        HorizontalDivider(color = AmoledColors.Border.copy(alpha = 0.6f))
+                                        val matrix = listOf(
+                                            "Lesen (Status, Suche, Listen)" to activeTier.autoApproves(ActionTier.READ_ONLY, tainted = false),
+                                            "App-Daten (Timer, Notiz, Todo, Kalender)" to activeTier.autoApproves(ActionTier.LOCAL_DATA, tainted = false),
+                                            "Gerät & System (Notify, TTS, Uhr, Lampe)" to activeTier.autoApproves(ActionTier.DEVICE_SYSTEM, tainted = false),
+                                            "Sensitiv (Löschen, DND, SMS/Mail-Entwurf)" to activeTier.autoApproves(ActionTier.SENSITIVE_EXTERNAL, tainted = false),
+                                            "Nach UNTRUSTED_DATA (Taint-Schutz)" to activeTier.autoApproves(ActionTier.LOCAL_DATA, tainted = true)
+                                        )
+                                        matrix.forEach { (scopeLabel, isAuto) ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(scopeLabel, fontSize = 11.5.sp, color = AmoledColors.TextPrimary, modifier = Modifier.weight(1f))
+                                                Text(
+                                                    if (isAuto) "✓ Automatisch" else "🔒 Bestätigung",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isAuto) AmoledColors.Emerald else AmoledColors.Amber
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (activeTier == ApprovalTier.UNRESTRICTED) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = AmoledColors.Crimson.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, AmoledColors.Crimson.copy(alpha = 0.55f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            "Achtung: Stufe 4 (Voll-Autonom) deaktiviert auch den Taint-Schutz nach externen/UNTRUSTED_DATA-Inhalten. Nur für kontrollierte Tests verwenden!",
+                                            fontSize = 11.5.sp,
+                                            color = AmoledColors.Crimson,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = AmoledColors.Border)
                                 ToggleRow("Biometrische App-Sperre", cfg.biometricAppLock) { v -> vm.updateSettings { it.copy(biometricAppLock = v) } }
                                 ToggleRow("Biometrie bei sensitiven Aktionen", cfg.biometricSensitiveHitl) { v -> vm.updateSettings { it.copy(biometricSensitiveHitl = v) } }
                                 ToggleRow("Screenshot-Schutz (FLAG_SECURE)", cfg.privacyFlagSecure) { v -> vm.updateSettings { it.copy(privacyFlagSecure = v) } }

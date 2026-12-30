@@ -94,7 +94,8 @@ class SessionMountState(
         tainted: Boolean,
         pinned: Set<String>,
         disabled: Set<String>,
-        lang: String
+        lang: String,
+        allowTaintedHighRisk: Boolean = false
     ): MountResult {
         val normalized = categoryId.trim().lowercase()
         val desc = catalog.descriptor(normalized)
@@ -114,8 +115,8 @@ class SessionMountState(
             )
         }
 
-        // Deterministic Taint Guard: prevent UNTRUSTED_DATA from unlocking high-risk capabilities.
-        if (tainted && desc.risk == CategoryRisk.HIGH_RISK && desc.id !in mountedTtl) {
+        // Deterministic Taint Guard: prevent UNTRUSTED_DATA from unlocking high-risk capabilities (unless UNRESTRICTED).
+        if (tainted && !allowTaintedHighRisk && desc.risk == CategoryRisk.HIGH_RISK && desc.id !in mountedTtl) {
             taintedBlockedCounter++
             return MountResult(
                 ok = false,

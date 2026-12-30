@@ -247,11 +247,11 @@ class AndroidSystemBridge(private val context: Context) {
         return null
     }
 
-    fun launchNativeClockTimer(durationSeconds: Int, label: String): Boolean {
+    fun launchNativeClockTimer(durationSeconds: Int, label: String, skipUi: Boolean = true): Boolean {
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, durationSeconds.coerceIn(1, 86400))
             putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Timer" })
-            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
@@ -260,11 +260,12 @@ class AndroidSystemBridge(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    fun launchNativeAlarm(hour: Int, minute: Int, label: String): Boolean {
+    fun launchNativeAlarm(hour: Int, minute: Int, label: String, skipUi: Boolean = true): Boolean {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
             putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
             putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Alarm" })
+            putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {

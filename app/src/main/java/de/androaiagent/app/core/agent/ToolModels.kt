@@ -1,5 +1,6 @@
 package de.androaiagent.app.core.agent
 
+import de.androaiagent.app.core.security.ActionTier
 import de.androaiagent.app.core.security.PermissionLevel
 
 data class ToolParam(
@@ -33,8 +34,16 @@ data class ToolSpec(
     val handler: (args: Map<String, Any>, lang: String) -> ToolResult,
     val previewBuilder: ((args: Map<String, Any>, lang: String) -> String)? = null,
     val requiresNetwork: Boolean = false,
-    val sensitive: Boolean = false
+    val sensitive: Boolean = false,
+    val actionTier: ActionTier? = null
 ) {
+    fun effectiveActionTier(): ActionTier = actionTier ?: when {
+        permission == PermissionLevel.READ_ONLY -> ActionTier.READ_ONLY
+        sensitive || requiresNetwork -> ActionTier.SENSITIVE_EXTERNAL
+        category in setOf("android", "device") -> ActionTier.DEVICE_SYSTEM
+        else -> ActionTier.LOCAL_DATA
+    }
+
     fun description(lang: String): String = if (lang == "de") descriptionDe else descriptionEn
     fun paramNames(): Set<String> = params.map { it.name }.toSet()
 

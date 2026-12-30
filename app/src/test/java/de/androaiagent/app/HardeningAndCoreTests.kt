@@ -612,4 +612,119 @@ class HardeningAndCoreTests {
             assertEquals("READ_ONLY tool must run again after a write succeeded", 2, listCalls)
         }
     }
+
+    @Test
+    fun testSchemaProtocolGermanQuotesAndRawFinalAnswerUnwrap() {
+        // 1. Exact Screenshot-1 pattern: valid JSON containing German typographic quotes „...“
+        val germanJson = """{"action":"final_answer","message":"1. android_notify – ok\n\nHinweise:\n- Erster Aufruf schlug mit \u201emissing required field 'message'\u201c fehl.\n- Nächster Schritt: „Test“ starten."}"""
+        val parsedGerman = SchemaProtocol.parseModelAction(germanJson, listOf("android_notify"))
+        assertEquals("final_answer", parsedGerman.action)
+        assertFalse("Valid JSON with German quotes must parse raw without repair", parsedGerman.repaired)
+        assertTrue(parsedGerman.message.contains("„Test“"))
+        assertTrue(parsedGerman.message.contains("„missing required field 'message'“"))
+
+        // 2. Broken smart-quote delimiter JSON still repairs cleanly
+        val brokenSmart = "<tool_call>{\"action\":\u201cset_timer\u201d,\"duration_seconds\":300,}</tool_call>"
+        val parsedSmart = SchemaProtocol.parseModelAction(brokenSmart, listOf("set_timer"), mapOf("set_timer" to setOf("duration_seconds")))
+        assertEquals("set_timer", parsedSmart.action)
+        assertEquals(300, parsedSmart.args["duration_seconds"])
+        assertTrue(parsedSmart.repaired)
+
+        // 3. Raw unescaped newline inside JSON string repairs cleanly
+        val rawNewline = "{\"action\":\"final_answer\",\"message\":\"Zeile 1\nZeile 2\"}"
+        val parsedNl = SchemaProtocol.parseModelAction(rawNewline, emptyList())
+        assertEquals("final_answer", parsedNl.action)
+        assertEquals("Zeile 1\nZeile 2", parsedNl.message)
+        assertTrue(parsedNl.repaired)
+
+        // 4. Truncated final_answer JSON unwraps cleanly (never leaks raw JSON)
+        val truncated = "{\"action\":\"final_answer\",\"message\":\"Alle 7 Tools getestet:\\n1. status ok"
+        val parsedTrunc = SchemaProtocol.parseModelAction(truncated, emptyList())
+        assertEquals("final_answer", parsedTrunc.action)
+        assertFalse(parsedTrunc.message.trimStart().startsWith("{\"action\""))
+        assertTrue(parsedTrunc.message.contains("Alle 7 Tools getestet:"))
+        assertTrue(parsedTrunc.message.contains("1. status ok"))
+
+        // 5. Prose before JSON and two concatenated JSON objects extract cleanly
+        val proseAndTwo = "Ich rufe das Tool auf.\n{\"action\":\"android_notify\",\"title\":\"A\",\"message\":\"B\"}\n{\"action\":\"final_answer\",\"message\":\"Fertig\"}"
+        val parsedFirst = SchemaProtocol.parseModelAction(proseAndTwo, listOf("android_notify"), mapOf("android_notify" to setOf("title", "message")))
+        assertEquals("android_notify", parsedFirst.action)
+        assertEquals("A", parsedFirst.args["title"])
+        assertEquals("B", parsedFirst.args["message"])
+
+        // 6. unwrapRawFinalAnswerIfPresent & formatStreamingPreview helpers
+        val leaked = """{"action":"final_answer","message":"Hallo \u201eWelt\u201c\nFertig!"}"""
+        assertEquals("Hallo „Welt“\nFertig!", SchemaProtocol.unwrapRawFinalAnswerIfPresent(leaked))
+        assertEquals("Normaler Text", SchemaProtocol.unwrapRawFinalAnswerIfPresent("Normaler Text"))
+        assertEquals("Antwort wird formuliert…", SchemaProtocol.formatStreamingPreview("{\"action\":\"final_"))
+        assertEquals("Hallo Welt", SchemaProtocol.formatStreamingPreview("{\"action\":\"final_answer\",\"message\":\"Hallo Welt"))
+        assertEquals("Aktion: android_native_timer…", SchemaProtocol.formatStreamingPreview("{\"action\":\"android_native_timer\",\"duration_seconds\":60"))
+    }
+
+    @Test
+    fun testApprovalTierSystemAllLevelsAndTaint() {
+        fun makeTool(name: String, cat: String, perm: PermissionLevel, tier: ActionTier?, sensitive: Boolean = false) = ToolSpec(
+            name = name,
+            category = cat,
+            permission = perm,
+            descriptionDe = "",
+            descriptionEn = "",
+            params = emptyList(),
+            keywordsDe = emptyList(),
+            keywordsEn = emptyList(),
+            handler = { _, _ -> ToolResult(true, "ok") },
+            sensitive = sensitive,
+            actionTier = tier
+        )
+
+        val readTool = makeTool("list_notes", "notes", PermissionLevel.READ_ONLY, ActionTier.READ_ONLY)
+        val localTool = makeTool("set_timer", "timer", PermissionLevel.CONFIRM_REQUIRED, ActionTier.LOCAL_DATA)
+        val deviceTool = makeTool("android_native_timer", "android", PermissionLevel.CONFIRM_REQUIRED, ActionTier.DEVICE_SYSTEM)
+        val sensitiveTool = makeTool("delete_cron_job", "cron", PermissionLevel.CONFIRM_REQUIRED, ActionTier.SENSITIVE_EXTERNAL, sensitive = true)
+
+        val policy = PolicyEngine(offlineOnly = false, approvalTier = ApprovalTier.STRICT)
+        // STRICT (0): only READ_ONLY auto
+        assertFalse(policy.evaluate(readTool, readTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(localTool, localTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(deviceTool, deviceTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(sensitiveTool, sensitiveTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+
+        // PRODUCTIVITY (1): READ_ONLY + LOCAL_DATA auto; DEVICE + SENSITIVE confirm
+        policy.approvalTier = ApprovalTier.PRODUCTIVITY
+        assertFalse(policy.evaluate(localTool, localTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(deviceTool, deviceTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(sensitiveTool, sensitiveTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(localTool, localTool.name, emptyMap(), tainted = true, "de").requiresConfirmation)
+
+        // DEVICE (2): READ_ONLY + LOCAL_DATA + DEVICE_SYSTEM auto; SENSITIVE confirm
+        policy.approvalTier = ApprovalTier.DEVICE
+        assertFalse(policy.evaluate(localTool, localTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertFalse(policy.evaluate(deviceTool, deviceTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(sensitiveTool, sensitiveTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        assertTrue(policy.evaluate(deviceTool, deviceTool.name, emptyMap(), tainted = true, "de").requiresConfirmation)
+
+        // FULL (3): all clean tools auto; tainted still forces confirmation!
+        policy.approvalTier = ApprovalTier.FULL
+        assertFalse(policy.evaluate(sensitiveTool, sensitiveTool.name, emptyMap(), tainted = false, "de").requiresConfirmation)
+        val fullTainted = policy.evaluate(sensitiveTool, sensitiveTool.name, emptyMap(), tainted = true, "de")
+        assertTrue(fullTainted.requiresConfirmation && fullTainted.taintedOverride)
+
+        // UNRESTRICTED (4): all tools auto even when tainted
+        policy.approvalTier = ApprovalTier.UNRESTRICTED
+        val freeTainted = policy.evaluate(sensitiveTool, sensitiveTool.name, emptyMap(), tainted = true, "de")
+        assertTrue(freeTainted.allowed && !freeTainted.requiresConfirmation)
+        assertEquals("ALLOW_UNRESTRICTED_TAINTED", freeTainted.decisionCode)
+
+        // SessionMountState.open honors allowTaintedHighRisk
+        val reg = ToolRegistry().apply { register(deviceTool) }
+        val catalog = McpCatalog(reg)
+        val mountBlocked = SessionMountState()
+        assertFalse(mountBlocked.open("android", catalog, tainted = true, emptySet(), emptySet(), "de", allowTaintedHighRisk = false).ok)
+        val mountAllowed = SessionMountState()
+        assertTrue(mountAllowed.open("android", catalog, tainted = true, emptySet(), emptySet(), "de", allowTaintedHighRisk = true).ok)
+
+        // Backward compatibility: AgentSettings(hitlMode = AUTO) resolves to FULL
+        assertEquals(ApprovalTier.FULL, AgentSettings(hitlMode = HitlMode.AUTO).resolvedApprovalTier())
+        assertEquals(ApprovalTier.STRICT, AgentSettings(hitlMode = HitlMode.CONFIRM).resolvedApprovalTier())
+    }
 }

@@ -80,79 +80,358 @@ object SchemaProtocol {
         }
     }
 
+    private val finalAnswerActionRegex = Regex("\"action\"\\s*:\\s*\"final_answer\"")
+    private val anyActionRegex = Regex("\"action\"\\s*:\\s*\"([^\"]+)\"")
+    private val messageFieldStartRegex = Regex("\"message\"\\s*:\\s*\"")
+
     fun sanitizeJsonText(text: String): Pair<String, Boolean> {
-        var s = text.trim()
+        val input = text.trim()
         var repaired = false
+        val out = StringBuilder(input.length + 16)
 
-        if (s.any { it == '\u201c' || it == '\u201d' || it == '\u2018' || it == '\u2019' }) {
-            s = s.replace('\u201c', '"').replace('\u201d', '"').replace('\u2018', '\'').replace('\u2019', '\'')
+        // Pass 1: string-aware smart-quote normalization & control-char escaping
+        var inAsciiString = false
+        var inSmartString = false
+        var escaped = false
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (escaped) {
+                out.append(ch)
+                escaped = false
+                i++
+                continue
+            }
+            when {
+                inAsciiString -> {
+                    when (ch) {
+                        '\\' -> {
+                            out.append(ch)
+                            escaped = true
+                        }
+                        '"' -> {
+                            out.append(ch)
+                            inAsciiString = false
+                        }
+                        '\n' -> {
+                            out.append("\\n")
+                            repaired = true
+                        }
+                        '\r' -> {
+                            out.append("\\r")
+                            repaired = true
+                        }
+                        '\t' -> {
+                            out.append("\\t")
+                            repaired = true
+                        }
+                        else -> out.append(ch) // Preserve typographic quotes inside valid ASCII JSON strings!
+                    }
+                }
+                inSmartString -> {
+                    when (ch) {
+                        '\\' -> {
+                            out.append(ch)
+                            escaped = true
+                        }
+                        '\u201d', '\u201c' -> {
+                            out.append('"')
+                            inSmartString = false
+                            repaired = true
+                        }
+                        '"' -> {
+                            out.append("\\\"")
+                            repaired = true
+                        }
+                        '\n' -> {
+                            out.append("\\n")
+                            repaired = true
+                        }
+                        '\r' -> {
+                            out.append("\\r")
+                            repaired = true
+                        }
+                        '\t' -> {
+                            out.append("\\t")
+                            repaired = true
+                        }
+                        else -> out.append(ch)
+                    }
+                }
+                else -> {
+                    when (ch) {
+                        '"' -> {
+                            out.append(ch)
+                            inAsciiString = true
+                        }
+                        '\u201c', '\u201d', '\u201e' -> {
+                            out.append('"')
+                            inSmartString = true
+                            repaired = true
+                        }
+                        '\u2018', '\u2019' -> {
+                            out.append('\'')
+                            repaired = true
+                        }
+                        else -> out.append(ch)
+                    }
+                }
+            }
+            i++
+        }
+
+        // Close any unclosed string before structural repair
+        if (inAsciiString || inSmartString) {
+            if (escaped) {
+                out.setLength(out.length - 1)
+            }
+            out.append('"')
             repaired = true
         }
 
-        val noTrailing = trailingCommaRegex.replace(s, "$1")
-        if (noTrailing != s) {
-            s = noTrailing
-            repaired = true
-        }
+        // Pass 2: remove trailing commas ONLY outside JSON strings
+        val noTrailing = stripTrailingCommasOutsideStrings(out.toString())
+        var s = noTrailing.first
+        repaired = repaired || noTrailing.second
 
+        // Pass 3: string-aware bracket/brace balancing
         if (s.startsWith("{")) {
-            var quoteCount = 0
-            var escaped = false
+            var inStr = false
+            var esc = false
+            var braceDepth = 0
+            var bracketDepth = 0
+            val closeStack = ArrayDeque<Char>()
             for (ch in s) {
-                if (escaped) {
-                    escaped = false
+                if (esc) {
+                    esc = false
                     continue
                 }
-                if (ch == '\\') {
-                    escaped = true
+                if (inStr) {
+                    if (ch == '\\') esc = true
+                    else if (ch == '"') inStr = false
                     continue
                 }
-                if (ch == '"') quoteCount++
+                when (ch) {
+                    '"' -> inStr = true
+                    '{' -> { braceDepth++; closeStack.addLast('}') }
+                    '[' -> { bracketDepth++; closeStack.addLast(']') }
+                    '}' -> if (braceDepth > 0) {
+                        braceDepth--
+                        if (closeStack.lastOrNull() == '}') closeStack.removeLast()
+                    }
+                    ']' -> if (bracketDepth > 0) {
+                        bracketDepth--
+                        if (closeStack.lastOrNull() == ']') closeStack.removeLast()
+                    }
+                }
             }
-            if (quoteCount % 2 == 1) {
-                s += "\""
+            if (closeStack.isNotEmpty()) {
+                val sb = StringBuilder(s)
+                while (closeStack.isNotEmpty()) sb.append(closeStack.removeLast())
+                s = sb.toString()
                 repaired = true
             }
-            val openBrackets = s.count { it == '[' } - s.count { it == ']' }
-            if (openBrackets > 0) {
-                s += "]".repeat(openBrackets)
-                repaired = true
-            }
-            val openBraces = s.count { it == '{' } - s.count { it == '}' }
-            if (openBraces > 0) {
-                s += "}".repeat(openBraces)
-                repaired = true
-            }
-            val cleaned = trailingCommaRegex.replace(s, "$1")
-            if (cleaned != s) {
-                s = cleaned
-                repaired = true
-            }
+            val cleaned = stripTrailingCommasOutsideStrings(s)
+            s = cleaned.first
+            repaired = repaired || cleaned.second
         }
         return s to repaired
     }
 
+    private fun stripTrailingCommasOutsideStrings(input: String): Pair<String, Boolean> {
+        val sb = StringBuilder(input.length)
+        var inStr = false
+        var esc = false
+        var changed = false
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (esc) {
+                sb.append(ch)
+                esc = false
+                i++
+                continue
+            }
+            if (inStr) {
+                sb.append(ch)
+                if (ch == '\\') esc = true
+                else if (ch == '"') inStr = false
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inStr = true
+                sb.append(ch)
+                i++
+                continue
+            }
+            if (ch == ',') {
+                var j = i + 1
+                while (j < input.length && input[j].isWhitespace()) j++
+                if (j < input.length && (input[j] == '}' || input[j] == ']')) {
+                    changed = true
+                    i++
+                    continue
+                }
+            }
+            sb.append(ch)
+            i++
+        }
+        return sb.toString() to changed
+    }
+
+    private fun extractBalancedJsonObjects(text: String): List<String> {
+        val results = mutableListOf<String>()
+        var inStr = false
+        var esc = false
+        var depth = 0
+        var startIdx = -1
+        for (i in text.indices) {
+            val ch = text[i]
+            if (esc) {
+                esc = false
+                continue
+            }
+            if (inStr) {
+                if (ch == '\\') esc = true
+                else if (ch == '"') inStr = false
+                continue
+            }
+            when (ch) {
+                '"' -> inStr = true
+                '{' -> {
+                    if (depth == 0) startIdx = i
+                    depth++
+                }
+                '}' -> {
+                    if (depth > 0) {
+                        depth--
+                        if (depth == 0 && startIdx >= 0) {
+                            results.add(text.substring(startIdx, i + 1))
+                            startIdx = -1
+                        }
+                    }
+                }
+            }
+        }
+        // If an unclosed object started, include it as a last-resort truncated candidate
+        if (depth > 0 && startIdx >= 0) {
+            results.add(text.substring(startIdx))
+        }
+        return results
+    }
+
     private fun extractCandidates(rawText: String): List<String> {
-        val candidates = mutableListOf<String>()
+        val candidates = linkedSetOf<String>()
         val stripped = rawText.trim()
-        if (stripped.isEmpty()) return candidates
+        if (stripped.isEmpty()) return emptyList()
 
         toolCallTagRegex.findAll(stripped).forEach { m ->
             val inner = m.groupValues[1].trim()
-            if (inner.isNotEmpty()) candidates.add(inner)
+            if (inner.isNotEmpty()) {
+                candidates.add(inner)
+                extractBalancedJsonObjects(inner).forEach { candidates.add(it) }
+            }
         }
         codeFenceRegex.findAll(stripped).forEach { m ->
             val inner = m.groupValues[1].trim()
-            if (inner.isNotEmpty()) candidates.add(inner)
+            if (inner.isNotEmpty()) {
+                candidates.add(inner)
+                extractBalancedJsonObjects(inner).forEach { candidates.add(it) }
+            }
         }
         if (stripped.startsWith("{")) candidates.add(stripped)
-        val firstBrace = stripped.indexOf('{')
-        if (firstBrace != -1) {
-            val lastBrace = stripped.lastIndexOf('}')
-            if (lastBrace > firstBrace) candidates.add(stripped.substring(firstBrace, lastBrace + 1))
-            else candidates.add(stripped.substring(firstBrace))
+        extractBalancedJsonObjects(stripped).forEach { candidates.add(it) }
+        return candidates.toList()
+    }
+
+    /**
+     * Extracts and unescapes the `"message"` string value from a complete or truncated
+     * `{"action":"final_answer","message":"...` JSON payload so raw JSON never leaks into chat.
+     */
+    fun extractPartialFinalAnswer(raw: String): String? {
+        val cleaned = stripThinkingBlocks(raw)
+        if (!finalAnswerActionRegex.containsMatchIn(cleaned)) return null
+        val msgMatch = messageFieldStartRegex.find(cleaned) ?: return null
+        var i = msgMatch.range.last + 1
+        val out = StringBuilder()
+        while (i < cleaned.length) {
+            val ch = cleaned[i]
+            if (ch == '\\') {
+                if (i + 1 >= cleaned.length) break
+                when (val next = cleaned[i + 1]) {
+                    '"' -> { out.append('"'); i += 2 }
+                    '\\' -> { out.append('\\'); i += 2 }
+                    '/' -> { out.append('/'); i += 2 }
+                    'b' -> { out.append('\b'); i += 2 }
+                    'f' -> { out.append('\u000c'); i += 2 }
+                    'n' -> { out.append('\n'); i += 2 }
+                    'r' -> { out.append('\r'); i += 2 }
+                    't' -> { out.append('\t'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < cleaned.length) {
+                            val hex = cleaned.substring(i + 2, i + 6)
+                            val code = hex.toIntOrNull(16)
+                            if (code != null) {
+                                out.append(code.toChar())
+                                i += 6
+                            } else {
+                                out.append("\\u")
+                                i += 2
+                            }
+                        } else {
+                            break
+                        }
+                    }
+                    else -> { out.append(next); i += 2 }
+                }
+            } else if (ch == '"') {
+                break
+            } else {
+                out.append(ch)
+                i++
+            }
         }
-        return candidates
+        return out.toString()
+    }
+
+    /**
+     * Safely unwraps legacy or leaked raw `final_answer` JSON strings for display and history hydration.
+     */
+    fun unwrapRawFinalAnswerIfPresent(text: String): String {
+        val trimmed = text.trimStart()
+        if (!trimmed.startsWith("{") && !trimmed.contains("<tool_call>", ignoreCase = true)) return text
+        if (!finalAnswerActionRegex.containsMatchIn(trimmed)) return text
+        val parsed = parseModelAction(text, emptyList())
+        if (parsed.action == "final_answer" && parsed.message.isNotBlank() && !parsed.message.trimStart().startsWith("{\"action\"")) {
+            return parsed.message
+        }
+        val partial = extractPartialFinalAnswer(text)
+        return if (!partial.isNullOrBlank()) partial else text
+    }
+
+    /**
+     * Formats live streaming tokens for the chat UI so JSON action wrappers are never shown raw.
+     */
+    fun formatStreamingPreview(raw: String): String {
+        val cleaned = stripThinkingBlocks(raw)
+        if (cleaned.isBlank()) return ""
+        val trimmed = cleaned.trimStart()
+        val looksLikeJson = trimmed.startsWith("{") ||
+            trimmed.startsWith("<tool_call>", ignoreCase = true) ||
+            trimmed.startsWith("```")
+        if (!looksLikeJson) return cleaned
+
+        if (finalAnswerActionRegex.containsMatchIn(cleaned)) {
+            val extracted = extractPartialFinalAnswer(cleaned)
+            return if (!extracted.isNullOrEmpty()) extracted else "Antwort wird formuliert…"
+        }
+        val actMatch = anyActionRegex.find(cleaned)
+        if (actMatch != null) {
+            val act = actMatch.groupValues[1].trim()
+            if (act.isNotEmpty() && act != "final_answer") return "Aktion: $act…"
+        }
+        return "Antwort wird formuliert…"
     }
 
     fun parseModelAction(
@@ -164,18 +443,15 @@ object SchemaProtocol {
         val cleanedRaw = stripThinkingBlocks(rawText)
 
         for (candidate in extractCandidates(cleanedRaw)) {
-            var obj: JSONObject? = null
-            val hasGlitches = candidate.any { it == '\u201c' || it == '\u201d' || it == '\u2018' || it == '\u2019' } ||
-                trailingCommaRegex.containsMatchIn(candidate)
-            val (preCleaned, preRepaired) = if (hasGlitches) sanitizeJsonText(candidate) else (candidate to false)
-            var wasRepaired = preRepaired
-            try {
-                obj = JSONObject(preCleaned)
+            // Run string-aware sanitizer first because org.json.JSONObject is lenient and
+            // accepts smart-quote delimiters like {"action":“set_timer”} as unquoted tokens.
+            // Valid JSON containing German „…“ inside ASCII strings returns repaired=false untouched.
+            val (fixed, wasRepaired) = sanitizeJsonText(candidate)
+            var obj: JSONObject? = try {
+                JSONObject(fixed)
             } catch (_: Exception) {
-                val (fixed, rep) = sanitizeJsonText(preCleaned)
-                wasRepaired = wasRepaired || rep
                 try {
-                    obj = JSONObject(fixed)
+                    JSONObject(candidate)
                 } catch (_: Exception) {
                     continue
                 }
@@ -226,6 +502,12 @@ object SchemaProtocol {
                 rawArgs
             }
             return ParsedAction(action, filtered, message, wasRepaired)
+        }
+
+        // Last-resort fallback: unwrap truncated/malformed final_answer JSON before leaking raw JSON
+        val partialFinal = extractPartialFinalAnswer(cleanedRaw)
+        if (!partialFinal.isNullOrBlank()) {
+            return ParsedAction("final_answer", emptyMap(), partialFinal, repaired = true)
         }
 
         val fallback = cleanedRaw.replace(Regex("</?tool_call>", RegexOption.IGNORE_CASE), "").trim()

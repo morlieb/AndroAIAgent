@@ -2,6 +2,7 @@ package de.androaiagent.app.core.config
 
 import android.content.Context
 import de.androaiagent.app.core.device.DeviceProfiles
+import de.androaiagent.app.core.security.ApprovalTier
 import de.androaiagent.app.core.security.CryptoVault
 import de.androaiagent.app.core.security.HitlMode
 import de.androaiagent.app.core.security.NetworkMode
@@ -27,6 +28,7 @@ data class AgentSettings(
     val networkMode: NetworkMode = NetworkMode.LOCALHOST_ONLY,
     val lang: String = "auto", // auto | de | en
     val hitlMode: HitlMode = HitlMode.CONFIRM,
+    val approvalTier: ApprovalTier? = null,
     val modelOverride: String = "",
     val nCtx: Int = DeviceProfiles.XIAOMI_14T_PRO.nCtx,
     val maxTokens: Int = DeviceProfiles.XIAOMI_14T_PRO.maxTokens,
@@ -57,7 +59,9 @@ data class AgentSettings(
     val ephemeralMcpPruning: Boolean = true,
     // v3.1 Hermes-style multi-chat sessions
     val activeSessionId: String = "default"
-)
+) {
+    fun resolvedApprovalTier(): ApprovalTier = approvalTier ?: ApprovalTier.fromHitlMode(hitlMode)
+}
 
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("androaiagent_agent_settings", Context.MODE_PRIVATE)
@@ -72,6 +76,14 @@ class SettingsStore(context: Context) {
         }
         val netName = prefs.getString("networkMode", NetworkMode.LOCALHOST_ONLY.name) ?: NetworkMode.LOCALHOST_ONLY.name
         val hitlName = prefs.getString("hitlMode", HitlMode.CONFIRM.name) ?: HitlMode.CONFIRM.name
+        val resolvedHitl = runCatching { HitlMode.valueOf(hitlName) }.getOrDefault(HitlMode.CONFIRM)
+        val tierName = prefs.getString("approvalTier", null)
+        val resolvedTier = if (!tierName.isNullOrBlank()) {
+            runCatching { ApprovalTier.valueOf(tierName) }.getOrDefault(ApprovalTier.fromHitlMode(resolvedHitl))
+        } else {
+            ApprovalTier.fromHitlMode(resolvedHitl)
+        }
+        val syncedHitl = if (resolvedTier == ApprovalTier.STRICT) HitlMode.CONFIRM else HitlMode.AUTO
         val encKey = prefs.getString("apiKeyEncrypted", "") ?: ""
         val encHf = prefs.getString("hfTokenEncrypted", "") ?: ""
         val storedKvQ8 = prefs.getBoolean("kvCacheQ8", false)
@@ -89,7 +101,8 @@ class SettingsStore(context: Context) {
             baseUrl = prefs.getString("baseUrl", "http://127.0.0.1:8080/v1") ?: "http://127.0.0.1:8080/v1",
             networkMode = runCatching { NetworkMode.valueOf(netName) }.getOrDefault(NetworkMode.LOCALHOST_ONLY),
             lang = prefs.getString("lang", "auto") ?: "auto",
-            hitlMode = runCatching { HitlMode.valueOf(hitlName) }.getOrDefault(HitlMode.CONFIRM),
+            hitlMode = syncedHitl,
+            approvalTier = resolvedTier,
             modelOverride = prefs.getString("modelOverride", "") ?: "",
             nCtx = prefs.getInt("nCtx", DeviceProfiles.XIAOMI_14T_PRO.nCtx).coerceIn(1024, 131072),
             maxTokens = prefs.getInt("maxTokens", DeviceProfiles.XIAOMI_14T_PRO.maxTokens).coerceIn(64, 2048),
@@ -122,6 +135,8 @@ class SettingsStore(context: Context) {
 
     fun save(settings: AgentSettings) {
         val normKv = if (settings.kvType == "q8_0" || settings.kvCacheQ8) "q8_0" else "q4_0"
+        val resolvedTier = settings.resolvedApprovalTier()
+        val syncedHitl = if (resolvedTier == ApprovalTier.STRICT) HitlMode.CONFIRM else HitlMode.AUTO
         prefs.edit()
             .putString("engineMode", settings.engineMode.name)
             .putString("activeModelPath", settings.activeModelPath.trim())
@@ -135,7 +150,8 @@ class SettingsStore(context: Context) {
             .putString("baseUrl", settings.baseUrl.trim().trimEnd('/'))
             .putString("networkMode", settings.networkMode.name)
             .putString("lang", settings.lang)
-            .putString("hitlMode", settings.hitlMode.name)
+            .putString("hitlMode", syncedHitl.name)
+            .putString("approvalTier", resolvedTier.name)
             .putString("modelOverride", settings.modelOverride.trim())
             .putInt("nCtx", settings.nCtx.coerceIn(1024, 131072))
             .putInt("maxTokens", settings.maxTokens.coerceIn(64, 2048))

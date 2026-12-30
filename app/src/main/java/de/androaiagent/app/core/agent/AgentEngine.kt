@@ -39,7 +39,8 @@ data class ApprovalRequest(
     val tainted: Boolean = false,
     val warning: String = "",
     val sensitive: Boolean = false,
-    val lang: String = "de"
+    val lang: String = "de",
+    val actionTier: de.androaiagent.app.core.security.ActionTier = de.androaiagent.app.core.security.ActionTier.LOCAL_DATA
 )
 
 data class ApprovalDecision(
@@ -169,7 +170,8 @@ class AgentEngine(
         history.clear()
         pairs.takeLast(12).forEach { (role, text) ->
             val safeRole = if (role == "assistant") "assistant" else "user"
-            history.add(safeRole to text)
+            val cleanText = if (safeRole == "assistant") SchemaProtocol.unwrapRawFinalAnswerIfPresent(text) else text
+            history.add(safeRole to cleanText)
         }
         stateSummary = JSONObject().put("goal", "").put("done", JSONArray()).put("facts", JSONArray())
         val s = settingsProvider()
@@ -392,7 +394,8 @@ class AgentEngine(
                 tainted = verdict.taintedOverride,
                 warning = if (verdict.taintedOverride) verdict.reason else "",
                 sensitive = spec.sensitive || verdict.taintedOverride,
-                lang = lang
+                lang = lang,
+                actionTier = verdict.actionTier
             )
             emit(trace, "approval", I18n.t(lang, "status_waiting_approval", "tool" to toolName))
             val decision = approvalHandler(req)
@@ -436,7 +439,7 @@ class AgentEngine(
     ): AgentResponse {
         val settings = settingsProvider()
         policy.offlineOnly = settings.offlineOnly
-        policy.hitlMode = settings.hitlMode
+        policy.approvalTier = settings.resolvedApprovalTier()
         router.maxTools = settings.maxActiveTools
 
         val lang = resolveLang(userPrompt, settings.lang)
@@ -573,6 +576,9 @@ class AgentEngine(
         isCustomLimit: Boolean = false
     ): AgentResponse {
         val settings = settingsProvider()
+        policy.offlineOnly = settings.offlineOnly
+        policy.approvalTier = settings.resolvedApprovalTier()
+        val allowTaintedHighRisk = settings.resolvedApprovalTier() == de.androaiagent.app.core.security.ApprovalTier.UNRESTRICTED
         val client = llmClientProvider()
         val useProgressive = settings.progressiveMcpEnabled
         val disabledCats = settings.disabledCategories
@@ -593,7 +599,7 @@ class AgentEngine(
             val fastCats = router.selectTopCategories(userPrompt, disabledCats, maxCategories = 2)
             if (fastCats.isNotEmpty()) {
                 fastCats.forEach { cat ->
-                    mountState.open(cat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
+                    mountState.open(cat, mcpCatalog, tainted, pinnedCats, disabledCats, lang, allowTaintedHighRisk = allowTaintedHighRisk)
                 }
             } else if (
                 !router.isGreetingOrCapabilityQuery(userPrompt) &&
@@ -610,7 +616,7 @@ class AgentEngine(
                 if (routed != null && routed.isNotEmpty()) {
                     emit(trace, "mcp_subagent", "MCP-Subagent (seq_id=1): [${routed.joinToString(", ")}]")
                     routed.take(2).forEach { cat ->
-                        mountState.open(cat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
+                        mountState.open(cat, mcpCatalog, tainted, pinnedCats, disabledCats, lang, allowTaintedHighRisk = allowTaintedHighRisk)
                     }
                 } else if (routed != null) {
                     emit(trace, "mcp_subagent", "MCP-Subagent (seq_id=1): []")
@@ -895,7 +901,8 @@ class AgentEngine(
                     working.add("user" to "[OBSERVATION:${McpCatalog.META_OPEN}:ok=false]\n$hint")
                     continue
                 }
-                val res = mountState.open(targetCat, mcpCatalog, tainted, pinnedCats, disabledCats, lang)
+                val allowTaintedNow = settingsProvider().resolvedApprovalTier() == de.androaiagent.app.core.security.ApprovalTier.UNRESTRICTED
+                val res = mountState.open(targetCat, mcpCatalog, tainted, pinnedCats, disabledCats, lang, allowTaintedHighRisk = allowTaintedNow)
                 emit(trace, "mcp", res.message)
                 hooks.logAudit(
                     sessionId, userPrompt, lastModel, McpCatalog.META_OPEN,

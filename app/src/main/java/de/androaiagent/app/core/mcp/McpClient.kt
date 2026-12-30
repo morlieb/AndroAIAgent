@@ -4,6 +4,7 @@ import de.androaiagent.app.core.agent.ToolParam
 import de.androaiagent.app.core.agent.ToolRegistry
 import de.androaiagent.app.core.agent.ToolResult
 import de.androaiagent.app.core.agent.ToolSpec
+import de.androaiagent.app.core.security.ActionTier
 import de.androaiagent.app.core.security.NetworkFirewall
 import de.androaiagent.app.core.security.NetworkMode
 import de.androaiagent.app.core.security.PermissionLevel
@@ -232,6 +233,7 @@ object McpClient {
                         keywordsEn = listOf("mcp", config.name.lowercase(), t.name.lowercase()),
                         requiresNetwork = true,
                         sensitive = t.isWriteLike,
+                        actionTier = if (t.isWriteLike) ActionTier.SENSITIVE_EXTERNAL else ActionTier.READ_ONLY,
                         handler = { args, _ ->
                             callTool(config, tokenProvider(), t.name, args, networkModeProvider())
                         }

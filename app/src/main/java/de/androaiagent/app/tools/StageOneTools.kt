@@ -8,6 +8,7 @@ import de.androaiagent.app.core.agent.ToolParam
 import de.androaiagent.app.core.agent.ToolRegistry
 import de.androaiagent.app.core.agent.ToolResult
 import de.androaiagent.app.core.agent.ToolSpec
+import de.androaiagent.app.core.security.ActionTier
 import de.androaiagent.app.core.security.PermissionLevel
 
 /**
@@ -66,6 +67,7 @@ object StageOneTools {
                 name = "clear_notifications_cache",
                 category = "notifications",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Leert den lokalen Benachrichtigungs-Zwischenspeicher.",
                 descriptionEn = "Clears the local notification ring buffer.",
                 params = emptyList(),
@@ -111,6 +113,7 @@ object StageOneTools {
                 category = "comms",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
                 sensitive = true,
+                actionTier = ActionTier.SENSITIVE_EXTERNAL,
                 descriptionDe = "Öffnet einen SMS-Entwurf (kein stilles Senden!).",
                 descriptionEn = "Opens a prefilled SMS draft (never sends silently!).",
                 params = listOf(
@@ -132,6 +135,7 @@ object StageOneTools {
                 category = "comms",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
                 sensitive = true,
+                actionTier = ActionTier.SENSITIVE_EXTERNAL,
                 descriptionDe = "Öffnet einen E-Mail-Entwurf (kein stilles Senden!).",
                 descriptionEn = "Opens a prefilled email draft (never sends silently!).",
                 params = listOf(
@@ -158,6 +162,7 @@ object StageOneTools {
                 category = "comms",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
                 sensitive = true,
+                actionTier = ActionTier.SENSITIVE_EXTERNAL,
                 descriptionDe = "Öffnet die Wähltastatur mit Nummer (kein automatischer Anruf).",
                 descriptionEn = "Opens dialer with prefilled number (never auto-calls).",
                 params = listOf(ToolParam("phone", "string", required = true, maxLength = 32)),
@@ -177,6 +182,7 @@ object StageOneTools {
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
                 sensitive = true,
+                actionTier = ActionTier.SENSITIVE_EXTERNAL,
                 descriptionDe = "Aktiviert oder deaktiviert 'Nicht stören' (DND).",
                 descriptionEn = "Turns Do Not Disturb (DND) on or off.",
                 params = listOf(ToolParam("enabled", "boolean", required = true)),
@@ -197,6 +203,7 @@ object StageOneTools {
                 name = "set_volume",
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Setzt Lautstärke (media, ring, alarm, notification) in %.",
                 descriptionEn = "Sets stream volume (media, ring, alarm, notification) in %.",
                 params = listOf(
@@ -223,6 +230,7 @@ object StageOneTools {
                 name = "set_flashlight",
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Schaltet die Taschenlampe ein oder aus (optional duration_seconds für Auto-Aus).",
                 descriptionEn = "Turns flashlight / torch on or off (optional duration_seconds auto-off).",
                 params = listOf(
@@ -248,6 +256,7 @@ object StageOneTools {
                 name = "media_control",
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Steuert Medienwiedergabe (play_pause, play, pause, next, previous).",
                 descriptionEn = "Controls media playback (play_pause, play, pause, next, previous).",
                 params = listOf(
@@ -271,6 +280,7 @@ object StageOneTools {
                 name = "open_settings",
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
                 descriptionDe = "Öffnet eine erlaubte Android-/HyperOS-Einstellungsseite.",
                 descriptionEn = "Opens a whitelisted Android/HyperOS settings panel.",
                 params = listOf(
@@ -333,6 +343,7 @@ object StageOneTools {
                 name = "write_saf_note",
                 category = "documents",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
                 descriptionDe = "Speichert eine .md/.txt-Notiz im verbundenen SAF-Ordner.",
                 descriptionEn = "Writes a .md/.txt note into the connected SAF folder.",
                 params = listOf(
