@@ -233,7 +233,8 @@ class McpCatalog(private val registry: ToolRegistry) {
             "media" to Meta("Medien & Spotify", "Media & Spotify", "Spotify (Playlists, Songs, Geräte, Jam), YouTube, Now Playing", "Spotify (playlists, songs, devices, Jam), YouTube, Now Playing", CategoryRisk.NORMAL),
             "gallery" to Meta("Galerie & Medien-Katalog", "Gallery & Media Catalog", "EXIF, Bildinhalt, Alben, Duplikate, 5-fach Löschschutz", "EXIF, vision catalog, albums, duplicates, 5-layer trash guard", CategoryRisk.HIGH_RISK),
             "connectivity" to Meta("Verbindungen & Nähe", "Connectivity & Nearby", "Bluetooth, Wi-Fi & BLE-Geräte in der Nähe — nur über den Agenten steuerbar", "Bluetooth, Wi-Fi & nearby BLE devices — agent-controlled only", CategoryRisk.HIGH_RISK),
-            "coedit" to Meta("Gemeinsam bearbeiten", "Co-Edit Documents", "Dokumente gemeinsam mit dem Agenten erstellen, ändern, Versionen & Diff", "Co-create & edit documents with the agent, versions & diff", CategoryRisk.NORMAL)
+            "coedit" to Meta("Gemeinsam bearbeiten", "Co-Edit Documents", "Dokumente gemeinsam mit dem Agenten erstellen, ändern, Versionen & Diff", "Co-create & edit documents with the agent, versions & diff", CategoryRisk.NORMAL),
+            "nextcloud" to Meta("Nextcloud-Upload", "Nextcloud Upload", "Analysierte Bilder sortiert nach Nextcloud hochladen & verifizieren", "Upload analysed images sorted to Nextcloud & verify them", CategoryRisk.HIGH_RISK)
         )
 
         fun estimateTokens(text: String): Int = ceil(text.length / CHARS_PER_TOKEN).toInt().coerceAtLeast(1)

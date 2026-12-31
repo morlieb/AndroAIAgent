@@ -36,6 +36,7 @@ import de.androaiagent.app.tools.BuiltInTools
 import de.androaiagent.app.tools.CoEditTools
 import de.androaiagent.app.tools.ConnectivityTools
 import de.androaiagent.app.tools.MediaGalleryTools
+import de.androaiagent.app.tools.NextcloudTools
 import de.androaiagent.app.tools.MediaTools
 import de.androaiagent.app.tools.StageOneTools
 import android.net.Uri
@@ -138,6 +139,15 @@ class AppContainer(val app: Application) {
 
         // Collaborative document editing (Markdown notes + version history).
         CoEditTools.registerAll(registry = registry, repos = repos)
+
+        // Nextcloud WebDAV upload of analysed gallery images (sorted + verified).
+        NextcloudTools.registerAll(
+            context = app,
+            registry = registry,
+            catalog = mediaCatalog,
+            settingsProvider = { settingsStore.load() },
+            appPasswordProvider = { settingsStore.loadNextcloudAppPassword() }
+        )
 
         agentEngine = AgentEngine(
             registry = registry,

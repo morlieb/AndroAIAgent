@@ -2,7 +2,7 @@
 
 Stand: `main`/`v3.5.0` + Sandbox-Erweiterungen (`connectivity`, `coedit`). Generiert aus den Tool-Registrierungen (`app/src/main/java/de/androaiagent/app/tools/*.kt`).
 
-**91 Tools in 17 Kategorien** + 3 Meta-Tools (`mcp_open`, `mcp_close`, `mcp_search`). Jedes Tool läuft durch die PolicyEngine (Approval-Stufen 0–4) und das 3-stufige MCP-Routing; Schreib-/Geräte-Tools benötigen je nach Stufe eine Bestätigung. Sicherheitsrelevante Kerne (`PolicyEngine`, `CryptoVault`, `AuditHashChain`, `NetworkFirewall`, `third_party/apex-infer`) wurden nicht verändert.
+**96 Tools in 18 Kategorien** + 3 Meta-Tools (`mcp_open`, `mcp_close`, `mcp_search`). Jedes Tool läuft durch die PolicyEngine (Approval-Stufen 0–4) und das 3-stufige MCP-Routing; Schreib-/Geräte-Tools benötigen je nach Stufe eine Bestätigung. Sicherheitsrelevante Kerne (`PolicyEngine`, `CryptoVault`, `AuditHashChain`, `NetworkFirewall`, `third_party/apex-infer`) wurden nicht verändert.
 
 ## Kategorien im Überblick
 
@@ -19,6 +19,7 @@ Stand: `main`/`v3.5.0` + Sandbox-Erweiterungen (`connectivity`, `coedit`). Gener
 - **media** (10 Tools)
 - **memory** (2 Tools)
 - **notes** (4 Tools)
+- **nextcloud** (5 Tools)
 - **notifications** (2 Tools)
 - **timer** (3 Tools)
 - **todos** (6 Tools)
@@ -169,6 +170,16 @@ Stand: `main`/`v3.5.0` + Sandbox-Erweiterungen (`connectivity`, `coedit`). Gener
 | `list_notes` | READ_ONLY | - | Listet aktuelle Notizen. |
 | `search_notes` | READ_ONLY | - | Volltextsuche in Notizen (query). |
 
+### nextcloud
+
+| Tool | Berechtigung | Ebene | Beschreibung |
+|---|---|---|---|
+| `nextcloud_status` | READ_ONLY | READ_ONLY | Prüft die Nextcloud-Verbindung (WebDAV, App-Passwort). |
+| `nextcloud_list` | READ_ONLY | READ_ONLY | Listet Dateien/Ordner in einem Nextcloud-Ordner. |
+| `nextcloud_plan_upload` | READ_ONLY | READ_ONLY | Vorschau: Zielpfad, Dateiname & MD5 je Bild (ohne Upload). |
+| `nextcloud_upload_images` | CONFIRM_REQUIRED | SENSITIVE_EXTERNAL | Lädt analysierte Bilder sortiert hoch, mit Analyse-Sidecar und Download-MD5-Verifikation je Bild. |
+| `nextcloud_verify` | READ_ONLY | READ_ONLY | Verifiziert einen Remote-Pfad: Download + Größen-/MD5-Vergleich. |
+
 ### notifications
 
 | Tool | Berechtigung | Ebene | Beschreibung |
@@ -251,6 +262,20 @@ Listen, Zitat, Code), Live-Statistiken/Gliederung, Verlauf und ein
 Jetpack Compose + Material 3 Expressive, AMOLED-Designsystem (`AmoledColors`),
 `NavigationBar`, `ModalBottomSheet`, `FilterChip`, `Crossfade`-Tabwechsel,
 Statusbadges/Pills. Keine WebViews, keine Fremd-UI-Bibliotheken.
+
+## Nextcloud-Upload (WebDAV)
+
+Konfiguration: System → Cloud/API → „Nextcloud WebDAV“. Server-URL, Nutzer und
+**App-Passwort** (Nextcloud → Einstellungen → Sicherheit; nie das Hauptpasswort)
+werden gespeichert — das Passwort verschlüsselt über CryptoVault. Uploads
+laufen durch die NetworkFirewall (HTTPS bzw. privates LAN), benötigen
+deaktiviertes `offlineOnly` und passieren PolicyEngine (Bestätigung). Ablage:
+`<Basis>/<Jahr>/<Monat>/<Kategorie>`; Dateiname `<Datum>_<Original>_<md5:8>.<ext>`;
+daneben eine `.json`-Sidecar mit allen Analyse-Daten (GPS, Gesichter, Schärfe,
+dHash, Kategorie, Tags, Vision-Summary, Kamera). Nach jedem Upload wird die
+Datei erneut heruntergeladen und Größe + MD5 gegen die lokale Originaldatei
+verglichen — das Ergebnis wird pro Bild gemeldet. Lokale Originale bleiben
+unverändert.
 
 ## Was bewusst NICHT geht (Android-Grenzen / Sicherheitsarchitektur)
 

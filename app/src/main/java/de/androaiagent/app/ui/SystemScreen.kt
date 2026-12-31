@@ -1026,6 +1026,82 @@ fun SystemTab(
                             }
                         }
                     }
+
+                    item {
+                        val cfg = state.settings
+                        var ncUrl by remember(cfg.nextcloudUrl) { mutableStateOf(cfg.nextcloudUrl) }
+                        var ncUser by remember(cfg.nextcloudUser) { mutableStateOf(cfg.nextcloudUser) }
+                        var ncBase by remember(cfg.nextcloudBasePath) { mutableStateOf(cfg.nextcloudBasePath) }
+                        var ncPass by remember { mutableStateOf("") }
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(
+                                1.dp,
+                                if (cfg.hasNextcloudAuth) AmoledColors.Emerald.copy(alpha = 0.5f) else AmoledColors.Border
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Nextcloud WebDAV (Bilder hochladen)", style = MaterialTheme.typography.titleMedium)
+                                    StatusBadge(
+                                        if (cfg.hasNextcloudAuth) "KONFIGURIERT" else "OFFEN",
+                                        if (cfg.hasNextcloudAuth) AmoledColors.Emerald else AmoledColors.Amber
+                                    )
+                                }
+                                Text(
+                                    "Bilder aus dem Galerie-Katalog werden sortiert nach <Basis>/<Jahr>/<Monat>/<Kategorie> hochgeladen, mit Analyse-Sidecar (.json) und Download-MD5-Verifikation. App-Passwort (Nextcloud → Einstellungen → Sicherheit) wird verschlüsselt gespeichert — nie das Hauptpasswort verwenden.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                OutlinedTextField(
+                                    value = ncUrl, onValueChange = { ncUrl = it },
+                                    label = { Text("Server-URL (z. B. https://nc.example.com)") },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = ncUser, onValueChange = { ncUser = it },
+                                    label = { Text("Nutzername") },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = ncBase, onValueChange = { ncBase = it },
+                                    label = { Text("Basis-Ordner") },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = ncPass, onValueChange = { ncPass = it },
+                                    label = { Text("App-Passwort (leer lassen = unverändert)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            if (ncPass.isBlank()) {
+                                                vm.saveNextcloudCredentials(ncUrl, ncUser, "", ncBase)
+                                            } else {
+                                                vm.saveNextcloudCredentials(ncUrl, ncUser, ncPass, ncBase)
+                                                ncPass = ""
+                                            }
+                                        },
+                                        enabled = ncUrl.isNotBlank() && ncUser.isNotBlank(),
+                                        shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)
+                                    ) { Text("Speichern") }
+                                    OutlinedButton(
+                                        onClick = { vm.testNextcloud() },
+                                        shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)
+                                    ) { Text("Verbindung testen") }
+                                }
+                                Text("Nextcloud: ${state.nextcloudStatus}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
+                            }
+                        }
+                    }
                 }
             }
         }

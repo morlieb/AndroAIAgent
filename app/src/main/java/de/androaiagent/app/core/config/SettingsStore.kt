@@ -68,7 +68,12 @@ data class AgentSettings(
     val voiceSpeechRate: Float = 1.05f,
     // v3.5 Spotify OAuth PKCE & Connect
     val spotifyClientId: String = "",
-    val hasSpotifyAuth: Boolean = false
+    val hasSpotifyAuth: Boolean = false,
+    // Nextcloud WebDAV upload (app password stored encrypted via CryptoVault)
+    val nextcloudUrl: String = "",
+    val nextcloudUser: String = "",
+    val nextcloudBasePath: String = "AndroAIAgent",
+    val hasNextcloudAuth: Boolean = false
 ) {
     fun resolvedApprovalTier(): ApprovalTier = approvalTier ?: ApprovalTier.fromHitlMode(hitlMode)
 }
@@ -147,7 +152,11 @@ class SettingsStore(context: Context) {
             voicePreferOffline = prefs.getBoolean("voicePreferOffline", true),
             voiceSpeechRate = prefs.getFloat("voiceSpeechRate", 1.05f).coerceIn(0.75f, 1.50f),
             spotifyClientId = prefs.getString("spotifyClientId", "") ?: "",
-            hasSpotifyAuth = (prefs.getString("spotifyTokensEncrypted", "") ?: "").isNotBlank()
+            hasSpotifyAuth = (prefs.getString("spotifyTokensEncrypted", "") ?: "").isNotBlank(),
+            nextcloudUrl = prefs.getString("nextcloudUrl", "") ?: "",
+            nextcloudUser = prefs.getString("nextcloudUser", "") ?: "",
+            nextcloudBasePath = prefs.getString("nextcloudBasePath", "AndroAIAgent")?.ifBlank { "AndroAIAgent" } ?: "AndroAIAgent",
+            hasNextcloudAuth = (prefs.getString("nextcloudAppPasswordEncrypted", "") ?: "").isNotBlank()
         )
     }
 
@@ -202,6 +211,9 @@ class SettingsStore(context: Context) {
             .putBoolean("voicePreferOffline", settings.voicePreferOffline)
             .putFloat("voiceSpeechRate", settings.voiceSpeechRate.coerceIn(0.75f, 1.50f))
             .putString("spotifyClientId", settings.spotifyClientId.trim())
+            .putString("nextcloudUrl", settings.nextcloudUrl.trim().trimEnd('/'))
+            .putString("nextcloudUser", settings.nextcloudUser.trim())
+            .putString("nextcloudBasePath", settings.nextcloudBasePath.trim().trim('/').ifBlank { "AndroAIAgent" })
             .apply()
     }
 
@@ -218,6 +230,30 @@ class SettingsStore(context: Context) {
     fun loadApiKey(): String {
         val enc = prefs.getString("apiKeyEncrypted", "") ?: ""
         return CryptoVault.decryptSecret(enc)
+    }
+
+    fun saveNextcloudCredentials(serverUrl: String, username: String, appPassword: String) {
+        val cleaned = appPassword.trim()
+        if (cleaned.isEmpty()) {
+            prefs.edit().remove("nextcloudAppPasswordEncrypted").apply()
+        } else {
+            prefs.edit().putString("nextcloudAppPasswordEncrypted", CryptoVault.encryptSecret(cleaned)).apply()
+        }
+        prefs.edit()
+            .putString("nextcloudUrl", serverUrl.trim().trimEnd('/'))
+            .putString("nextcloudUser", username.trim())
+            .apply()
+    }
+
+    fun loadNextcloudAppPassword(): String =
+        CryptoVault.decryptSecret(prefs.getString("nextcloudAppPasswordEncrypted", "") ?: "")
+
+    fun clearNextcloudCredentials() {
+        prefs.edit()
+            .remove("nextcloudAppPasswordEncrypted")
+            .remove("nextcloudUrl")
+            .remove("nextcloudUser")
+            .apply()
     }
 
     fun saveHfToken(rawToken: String) {

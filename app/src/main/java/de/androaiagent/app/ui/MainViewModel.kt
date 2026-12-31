@@ -127,7 +127,9 @@ data class UiState(
     val spotifyStatus: String = "Nicht verbunden",
     // Co-Edit document version history
     val coEditVersions: List<de.androaiagent.app.data.DocumentVersion> = emptyList(),
-    val coEditVersionsForSlug: String = ""
+    val coEditVersionsForSlug: String = "",
+    // Nextcloud WebDAV upload
+    val nextcloudStatus: String = "Nicht geprüft"
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -1041,6 +1043,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             container.repos.notes.create(title, content, tags)
             refreshAll()
+        }
+    }
+
+    fun saveNextcloudCredentials(serverUrl: String, username: String, appPassword: String, basePath: String) {
+        container.settingsStore.saveNextcloudCredentials(serverUrl, username, appPassword)
+        val cfg = container.settingsStore.load().copy(nextcloudUrl = serverUrl, nextcloudUser = username, nextcloudBasePath = basePath.ifBlank { "AndroAIAgent" })
+        container.settingsStore.save(cfg)
+        toast(if (appPassword.isBlank()) "Nextcloud-Zugangsdaten gespeichert (kein App-Passwort)." else "Nextcloud konfiguriert: $serverUrl")
+        refreshAll()
+    }
+
+    fun testNextcloud() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cfg = container.settingsStore.load()
+            val password = container.settingsStore.loadNextcloudAppPassword()
+            val config = de.androaiagent.app.core.nextcloud.NextcloudClient.fromSettings(cfg.nextcloudUrl, cfg.nextcloudUser, password, cfg.nextcloudBasePath)
+            val result = de.androaiagent.app.core.nextcloud.NextcloudClient(config, { cfg.networkMode to cfg.hasApiKey }).checkStatus()
+            _state.update { it.copy(nextcloudStatus = result.message) }
+            toast(result.message)
         }
     }
 
