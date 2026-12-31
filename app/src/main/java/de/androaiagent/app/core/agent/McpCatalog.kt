@@ -220,16 +220,18 @@ class McpCatalog(private val registry: ToolRegistry) {
             "timer" to Meta("Timer", "Timers", "Timer setzen, listen, stoppen", "Set, list, cancel timers", CategoryRisk.NORMAL),
             "notes" to Meta("Notizen", "Notes", "Notizen erstellen, ergänzen, suchen", "Create, append, search notes", CategoryRisk.NORMAL),
             "todos" to Meta("Todos & Plan", "Todos & Plan", "Aufgaben, Status, Abgleich, Tagesplan", "Tasks, reconcile, daily plan", CategoryRisk.NORMAL),
-            "calendar" to Meta("Kalender", "Calendar", "Termine, freie Slots, ICS-Export", "Events, free slots, ICS export", CategoryRisk.NORMAL),
+            "calendar" to Meta("Kalender", "Calendar", "Google/Android-Konten, Termine, Serien, freie Slots, ICS", "Google/Android accounts, events, recurrence, free slots, ICS", CategoryRisk.NORMAL),
             "cron" to Meta("Cron-Jobs", "Cron Jobs", "Wiederkehrende Jobs planen", "Recurring scheduled jobs", CategoryRisk.NORMAL),
             "documents" to Meta("Dokumente & SAF", "Documents & SAF", "Dokumente & SAF-Ordner lesen/schreiben", "Search docs & SAF folder", CategoryRisk.NORMAL),
             "habits" to Meta("Gewohnheiten", "Habits", "Habits tracken & abhaken", "Track & check in habits", CategoryRisk.NORMAL),
             "memory" to Meta("Gedächtnis", "Memory", "Fakten speichern & abrufen", "Save & search memory", CategoryRisk.NORMAL),
             "utils" to Meta("Helfer", "Utilities", "Rechner, Einheiten, Briefing", "Calc, units, daily briefing", CategoryRisk.SAFE_READ),
-            "android" to Meta("Android System", "Android System", "Akku/Status, Push, TTS, Wecker", "Battery/status, notify, TTS, alarm", CategoryRisk.HIGH_RISK),
+            "android" to Meta("Android & Google", "Android & Google", "Akku, Push, TTS, Wecker, Google Apps/Maps", "Battery, notify, TTS, alarm, Google Apps/Maps", CategoryRisk.HIGH_RISK),
             "notifications" to Meta("Benachrichtigungen", "Notifications", "Eingehende Nachrichten lesen (untrusted)", "Read incoming notifications", CategoryRisk.SAFE_READ),
             "comms" to Meta("Kommunikation", "Communications", "Kontakte & SMS/Mail/Anruf-Entwürfe", "Contacts & SMS/email/call drafts", CategoryRisk.HIGH_RISK),
-            "device" to Meta("Gerätesteuerung", "Device Control", "DND, Lautstärke, Taschenlampe, Medien, Settings", "DND, volume, flashlight/torch, media, settings", CategoryRisk.HIGH_RISK)
+            "device" to Meta("Gerätesteuerung", "Device Control", "DND, Lautstärke, Taschenlampe, Settings", "DND, volume, flashlight/torch, settings", CategoryRisk.HIGH_RISK),
+            "media" to Meta("Medien & Streaming", "Media & Streaming", "Now Playing, Seek, YouTube, Spotify, Wiedergabe", "Now playing, seek, YouTube, Spotify, playback", CategoryRisk.NORMAL),
+            "gallery" to Meta("Galerie & Medien-Katalog", "Gallery & Media Catalog", "EXIF, Bildinhalt, Alben, Duplikate, 5-fach Löschschutz", "EXIF, vision catalog, albums, duplicates, 5-layer trash guard", CategoryRisk.HIGH_RISK)
         )
 
         fun estimateTokens(text: String): Int = ceil(text.length / CHARS_PER_TOKEN).toInt().coerceAtLeast(1)

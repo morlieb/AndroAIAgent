@@ -40,7 +40,10 @@ data class ApprovalRequest(
     val warning: String = "",
     val sensitive: Boolean = false,
     val lang: String = "de",
-    val actionTier: de.androaiagent.app.core.security.ActionTier = de.androaiagent.app.core.security.ActionTier.LOCAL_DATA
+    val actionTier: de.androaiagent.app.core.security.ActionTier = de.androaiagent.app.core.security.ActionTier.LOCAL_DATA,
+    val requiresDoubleConfirmation: Boolean = false,
+    val requireBiometric: Boolean = false,
+    val confirmationPhrase: String = ""
 )
 
 data class ApprovalDecision(
@@ -399,10 +402,13 @@ class AgentEngine(
                 args = finalArgs,
                 preview = preview,
                 tainted = verdict.taintedOverride,
-                warning = if (verdict.taintedOverride) verdict.reason else "",
-                sensitive = spec.sensitive || verdict.taintedOverride,
+                warning = if (verdict.taintedOverride || spec.isMediaDestructive) verdict.reason else "",
+                sensitive = spec.sensitive || verdict.taintedOverride || spec.isMediaDestructive,
                 lang = lang,
-                actionTier = verdict.actionTier
+                actionTier = verdict.actionTier,
+                requiresDoubleConfirmation = verdict.requiresDoubleConfirmation || spec.requiresDoubleConfirmation,
+                requireBiometric = verdict.requireBiometric || spec.requireBiometric,
+                confirmationPhrase = if (spec.isMediaDestructive) (if (lang == "en") "TRASH" else "PAPIERKORB") else ""
             )
             emit(trace, "approval", I18n.t(lang, "status_waiting_approval", "tool" to toolName))
             val decision = approvalHandler(req)
@@ -447,6 +453,7 @@ class AgentEngine(
         val settings = settingsProvider()
         policy.offlineOnly = settings.offlineOnly
         policy.approvalTier = settings.resolvedApprovalTier()
+        policy.allowMediaDelete = settings.allowMediaDelete
         router.maxTools = settings.maxActiveTools
 
         val lang = resolveLang(userPrompt, settings.lang)
@@ -585,6 +592,7 @@ class AgentEngine(
         val settings = settingsProvider()
         policy.offlineOnly = settings.offlineOnly
         policy.approvalTier = settings.resolvedApprovalTier()
+        policy.allowMediaDelete = settings.allowMediaDelete
         val allowTaintedHighRisk = settings.resolvedApprovalTier() == de.androaiagent.app.core.security.ApprovalTier.UNRESTRICTED
         val client = llmClientProvider()
         val useProgressive = settings.progressiveMcpEnabled

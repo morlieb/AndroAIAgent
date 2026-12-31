@@ -35,7 +35,11 @@ data class ToolSpec(
     val previewBuilder: ((args: Map<String, Any>, lang: String) -> String)? = null,
     val requiresNetwork: Boolean = false,
     val sensitive: Boolean = false,
-    val actionTier: ActionTier? = null
+    val actionTier: ActionTier? = null,
+    val neverAutoApprove: Boolean = false,
+    val requiresDoubleConfirmation: Boolean = false,
+    val requireBiometric: Boolean = false,
+    val isMediaDestructive: Boolean = false
 ) {
     fun effectiveActionTier(): ActionTier = actionTier ?: when {
         permission == PermissionLevel.READ_ONLY -> ActionTier.READ_ONLY

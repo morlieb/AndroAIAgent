@@ -253,30 +253,6 @@ object StageOneTools {
 
         registry.register(
             ToolSpec(
-                name = "media_control",
-                category = "device",
-                permission = PermissionLevel.CONFIRM_REQUIRED,
-                actionTier = ActionTier.DEVICE_SYSTEM,
-                descriptionDe = "Steuert Medienwiedergabe (play_pause, play, pause, next, previous).",
-                descriptionEn = "Controls media playback (play_pause, play, pause, next, previous).",
-                params = listOf(
-                    ToolParam("command", "string", required = true, enumValues = listOf("play_pause", "play", "pause", "next", "previous"))
-                ),
-                keywordsDe = listOf("musik", "medien", "pause", "weiter", "zurück", "song"),
-                keywordsEn = listOf("music", "media", "pause", "play", "next", "previous"),
-                handler = { args, _ ->
-                    if (!deviceControlAllowedProvider()) ToolResult(false, "Gerätesteuerung ist in den Einstellungen deaktiviert.")
-                    else {
-                        val cmd = (args["command"] as? String) ?: (args["action"] as? String) ?: "play_pause"
-                        val (ok, msg) = device.mediaControl(cmd)
-                        ToolResult(ok, msg)
-                    }
-                }
-            )
-        )
-
-        registry.register(
-            ToolSpec(
                 name = "open_settings",
                 category = "device",
                 permission = PermissionLevel.CONFIRM_REQUIRED,

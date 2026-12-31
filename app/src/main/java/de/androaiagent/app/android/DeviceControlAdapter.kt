@@ -222,6 +222,77 @@ class DeviceControlAdapter(private val context: Context) {
         return launchSafe(intent, "Einstellungen geöffnet: $target")
     }
 
+    fun openGoogleService(service: String, query: String = ""): Pair<Boolean, String> {
+        val svc = service.trim().lowercase()
+        val q = query.trim()
+        val (primary, fallback, okMsg) = when (svc) {
+            "calendar" -> {
+                val dateEpochMs = runCatching {
+                    if (q.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+                        java.time.LocalDate.parse(q).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    } else null
+                }.getOrNull()
+                val p = if (dateEpochMs != null) {
+                    Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/$dateEpochMs")).apply {
+                        setPackage("com.google.android.calendar")
+                    }
+                } else {
+                    context.packageManager.getLaunchIntentForPackage("com.google.android.calendar")
+                        ?: Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}"))
+                }
+                Triple(p, Intent(Intent.ACTION_VIEW, Uri.parse("https://calendar.google.com")), "Google Kalender geöffnet${if (q.isNotBlank()) " ($q)" else ""}.")
+            }
+            "maps" -> {
+                val encoded = Uri.encode(q)
+                val p = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).setPackage("com.google.android.apps.maps")
+                val f = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$encoded"))
+                Triple(p, f, "Google Maps geöffnet${if (q.isNotBlank()) ": $q" else ""}.")
+            }
+            "maps_navigate" -> {
+                if (q.isBlank()) return false to "Zieladresse für Navigation fehlt."
+                val encoded = Uri.encode(q)
+                val p = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded")).setPackage("com.google.android.apps.maps")
+                val f = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$encoded"))
+                Triple(p, f, "Navigation gestartet nach: $q.")
+            }
+            "tasks" -> {
+                val p = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.tasks")
+                val f = Intent(Intent.ACTION_VIEW, Uri.parse("https://tasks.google.com"))
+                Triple(p, f, "Google Tasks geöffnet.")
+            }
+            "keep" -> {
+                val p = if (q.isNotBlank()) {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        setPackage("com.google.android.keep")
+                        putExtra(Intent.EXTRA_TEXT, q)
+                    }
+                } else {
+                    context.packageManager.getLaunchIntentForPackage("com.google.android.keep")
+                }
+                val f = Intent(Intent.ACTION_VIEW, Uri.parse("https://keep.google.com"))
+                Triple(p, f, "Google Keep geöffnet${if (q.isNotBlank()) " (Notiz vorbefüllt)" else ""}.")
+            }
+            "gmail" -> {
+                val p = context.packageManager.getLaunchIntentForPackage("com.google.android.gm")
+                val f = Intent(Intent.ACTION_VIEW, Uri.parse("https://mail.google.com"))
+                Triple(p, f, "Gmail geöffnet.")
+            }
+            "drive" -> {
+                val p = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.docs")
+                val f = Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com"))
+                Triple(p, f, "Google Drive geöffnet.")
+            }
+            else -> return false to "Unbekannter Google-Dienst '$service'."
+        }
+        if (primary != null) {
+            primary.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(primary) }.isSuccess) return true to okMsg
+        }
+        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return launchSafe(fallback, "$okMsg (Web-Fallback)")
+    }
+
     private fun launchSafe(intent: Intent, okMsg: String): Pair<Boolean, String> = try {
         context.startActivity(intent)
         true to okMsg

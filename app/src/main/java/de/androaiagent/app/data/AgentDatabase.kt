@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class AgentDatabase(context: Context) :
-    SQLiteOpenHelper(context, "androaiagent_agent_pro.db", null, 4) {
+    SQLiteOpenHelper(context, "androaiagent_agent_pro.db", null, 5) {
 
     @Volatile var ftsTableType: String = "none" // "fts5" | "fts4" | "none"
         private set
@@ -254,12 +254,50 @@ class AgentDatabase(context: Context) :
 
         ensureFtsTables(db)
         ensureChatSessionSchema(db)
+        ensureMediaCatalogSchema(db)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         if (ftsTableType == "none") ensureFtsTables(db)
         ensureChatSessionSchema(db)
+        ensureMediaCatalogSchema(db)
+    }
+
+    private fun ensureMediaCatalogSchema(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS media_catalog (
+                media_id INTEGER PRIMARY KEY,
+                content_uri TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                bucket_name TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                date_taken_ms INTEGER NOT NULL DEFAULT 0,
+                camera_model TEXT NOT NULL DEFAULT '',
+                gps_lat REAL,
+                gps_lon REAL,
+                location_label TEXT NOT NULL DEFAULT '',
+                face_count INTEGER NOT NULL DEFAULT 0,
+                sharpness REAL NOT NULL DEFAULT 0.0,
+                dhash TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '',
+                ai_summary TEXT NOT NULL DEFAULT '',
+                custom_album TEXT NOT NULL DEFAULT '',
+                vision_analyzed INTEGER NOT NULL DEFAULT 0,
+                indexed_at_ms INTEGER NOT NULL
+            )
+        """.trimIndent())
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_date ON media_catalog(date_taken_ms DESC)") }
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_cat ON media_catalog(category)") }
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_dhash ON media_catalog(dhash)") }
+        runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_album ON media_catalog(custom_album)") }
     }
 
     private fun ensureChatSessionSchema(db: SQLiteDatabase) {
@@ -327,6 +365,7 @@ class AgentDatabase(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
         ensureChatSessionSchema(db)
+        ensureMediaCatalogSchema(db)
     }
 
     fun exportAllJson(): String {

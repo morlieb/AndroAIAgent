@@ -5,11 +5,15 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import de.androaiagent.app.android.AndroidSystemBridge
 import de.androaiagent.app.android.CronWorker
 import de.androaiagent.app.android.DeviceControlAdapter
+import de.androaiagent.app.android.MediaControllerAdapter
+import de.androaiagent.app.android.MediaGalleryIndexer
 import de.androaiagent.app.android.NotificationChannels
 import de.androaiagent.app.android.NotificationInboxStore
+import de.androaiagent.app.android.VoicePipelineManager
 import de.androaiagent.app.core.agent.AgentEngine
 import de.androaiagent.app.core.agent.ApprovalDecision
 import de.androaiagent.app.core.agent.ApprovalRequest
+import de.androaiagent.app.core.agent.CalendarHelpers
 import de.androaiagent.app.core.agent.McpStatsSnapshot
 import de.androaiagent.app.core.agent.Reconciler
 import de.androaiagent.app.core.agent.SimpleEvent
@@ -27,8 +31,12 @@ import de.androaiagent.app.core.security.PolicyEngine
 import de.androaiagent.app.data.AgentDatabase
 import de.androaiagent.app.data.AgentRepositories
 import de.androaiagent.app.data.JobQueueRepository
+import de.androaiagent.app.data.MediaCatalogRepository
 import de.androaiagent.app.tools.BuiltInTools
+import de.androaiagent.app.tools.MediaGalleryTools
+import de.androaiagent.app.tools.MediaTools
 import de.androaiagent.app.tools.StageOneTools
+import android.net.Uri
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -39,8 +47,12 @@ class AppContainer(val app: Application) {
     val db = AgentDatabase(app)
     val repos = AgentRepositories(db, workspaceRoot)
     val jobQueue = JobQueueRepository(db)
+    val mediaCatalog = MediaCatalogRepository(db)
     val androidBridge = AndroidSystemBridge(app)
     val deviceControl = DeviceControlAdapter(app)
+    val mediaController = MediaControllerAdapter(app)
+    val mediaGalleryIndexer = MediaGalleryIndexer(app)
+    val voicePipeline = VoicePipelineManager(app)
     val mcpServerStore = McpServerStore(app)
     val registry = ToolRegistry()
     val policy = PolicyEngine()
@@ -63,11 +75,13 @@ class AppContainer(val app: Application) {
     @Volatile var streamBridge: (String) -> Unit = {}
     @Volatile var mcpStatsBridge: (McpStatsSnapshot) -> Unit = {}
     @Volatile var contextUsageBridge: (de.androaiagent.app.core.agent.ContextUsageSnapshot) -> Unit = {}
+    @Volatile var mediaTrashBridge: ((List<Uri>, (Boolean, String) -> Unit) -> Unit)? = null
 
     val agentEngine: AgentEngine
 
     init {
         NotificationInboxStore.maskSensitive = settingsStore.load().notifMaskSensitive
+        policy.allowMediaDelete = settingsStore.load().allowMediaDelete
 
         BuiltInTools.registerAll(
             context = app,
@@ -76,7 +90,9 @@ class AppContainer(val app: Application) {
             android = androidBridge,
             combinedEventsProvider = { days -> combinedUpcomingEvents(days) },
             dailyBriefingProvider = { lang -> buildDailyBriefing(lang) },
-            syncAndroidCalendarProvider = { settingsStore.load().syncAndroidCalendar }
+            syncAndroidCalendarProvider = { settingsStore.load().syncAndroidCalendar },
+            defaultCalendarIdProvider = { settingsStore.load().defaultCalendarId },
+            deviceControl = deviceControl
         )
 
         StageOneTools.registerAll(
@@ -85,6 +101,21 @@ class AppContainer(val app: Application) {
             device = deviceControl,
             safUriProvider = { settingsStore.load().safFolderUri },
             deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
+        )
+
+        MediaTools.registerAll(
+            registry = registry,
+            media = mediaController,
+            deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
+        )
+
+        MediaGalleryTools.registerAll(
+            registry = registry,
+            repo = mediaCatalog,
+            indexer = mediaGalleryIndexer,
+            openAiClient = externalOpenAiClient,
+            settingsProvider = { settingsStore.load() },
+            trashBridgeProvider = { mediaTrashBridge }
         )
 
         agentEngine = AgentEngine(
@@ -120,7 +151,7 @@ class AppContainer(val app: Application) {
         val androidEvents = if (settingsStore.load().syncAndroidCalendar) {
             androidBridge.readAndroidCalendarEvents(daysAhead)
         } else emptyList()
-        return (local + androidEvents).sortedBy { it.startIso }
+        return CalendarHelpers.deduplicateEvents(local, androidEvents)
     }
 
     fun buildDailyBriefing(lang: String): String {
@@ -180,6 +211,7 @@ class AndroAIAgentApplication : Application() {
 
     override fun onTerminate() {
         super.onTerminate()
+        container.voicePipeline.shutdown()
         container.androidBridge.shutdown()
     }
 }

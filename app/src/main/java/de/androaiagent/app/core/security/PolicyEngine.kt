@@ -96,7 +96,9 @@ data class PolicyVerdict(
     val reason: String = "",
     val taintedOverride: Boolean = false,
     val sanitizedArgs: Map<String, Any>? = null,
-    val actionTier: ActionTier = ActionTier.LOCAL_DATA
+    val actionTier: ActionTier = ActionTier.LOCAL_DATA,
+    val requiresDoubleConfirmation: Boolean = false,
+    val requireBiometric: Boolean = false
 )
 
 /**
@@ -106,7 +108,8 @@ data class PolicyVerdict(
 class PolicyEngine(
     @Volatile var offlineOnly: Boolean = true,
     hitlMode: HitlMode = HitlMode.CONFIRM,
-    approvalTier: ApprovalTier? = null
+    approvalTier: ApprovalTier? = null,
+    @Volatile var allowMediaDelete: Boolean = false
 ) {
     @Volatile
     var approvalTier: ApprovalTier = approvalTier ?: ApprovalTier.fromHitlMode(hitlMode)
@@ -231,6 +234,44 @@ class PolicyEngine(
                 decisionCode = "INVALID_ARGS",
                 reason = I18n.t(lang, "policy_invalid_args", "tool" to toolName, "reason" to err),
                 actionTier = tier
+            )
+        }
+
+        // 5-Layer Media-Delete Safety Barrier (immune to ApprovalTier 3 & 4)
+        if (spec.isMediaDestructive && !allowMediaDelete) {
+            return PolicyVerdict(
+                allowed = false,
+                requiresConfirmation = false,
+                decisionCode = "FORBIDDEN_MEDIA_PROTECTED",
+                reason = if (lang == "en") "Media deletion is locked by default. Enable 'Allow media trash requests' in System → Security first."
+                else "Medien-Löschschutz aktiv: Löschen/Papierkorb für Fotos & Videos ist gesperrt. Aktiviere zuerst 'Medien-Papierkorb-Anfragen erlauben' unter System → Sicherheit.",
+                actionTier = tier
+            )
+        }
+
+        if (spec.isMediaDestructive && tainted) {
+            return PolicyVerdict(
+                allowed = false,
+                requiresConfirmation = false,
+                decisionCode = "DENIED_TAINTED_DESTRUCTIVE",
+                reason = if (lang == "en") "Hard security block: media deletion is forbidden while UNTRUSTED_DATA (e.g. image/doc/notification content) is in context."
+                else "Sicherheitsbarriere: Medien-Löschung ist nach UNTRUSTED_DATA (z. B. Bildinhalt/Dokument/Benachrichtigung) strikt blockiert.",
+                taintedOverride = true,
+                actionTier = tier
+            )
+        }
+
+        if (spec.neverAutoApprove) {
+            return PolicyVerdict(
+                allowed = true,
+                requiresConfirmation = true,
+                decisionCode = "HITL_DESTRUCTIVE_GUARD",
+                reason = if (lang == "en") "Protected destructive action: always requires explicit confirmation, typed phrase, biometric check & OS dialog."
+                else "Geschützte Löschaktion: erfordert immer Bestätigung, Bestätigungswort, Biometrie & Android-Papierkorb-Dialog.",
+                sanitizedArgs = cleanArgs,
+                actionTier = tier,
+                requiresDoubleConfirmation = spec.requiresDoubleConfirmation,
+                requireBiometric = spec.requireBiometric
             )
         }
 

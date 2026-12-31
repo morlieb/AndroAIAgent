@@ -53,7 +53,11 @@ class MainActivity : FragmentActivity() {
             BiometricGate.authenticate(
                 this,
                 title = "Freigabe: ${req.toolName}",
-                subtitle = if (req.tainted) "UNTRUSTED_DATA im Kontext!" else "Aktion bestätigen",
+                subtitle = when {
+                    req.requiresDoubleConfirmation -> "5-fach Medien-Löschschutz bestätigen"
+                    req.tainted -> "UNTRUSTED_DATA im Kontext!"
+                    else -> "Aktion bestätigen"
+                },
                 onResult = { ok, _ -> callback(ok) }
             )
         }
@@ -115,6 +119,29 @@ class MainActivity : FragmentActivity() {
                 vm.refreshMcpAndPermissions()
             }
 
+            // Gallery media permissions (API 33+ granular READ_MEDIA_* + ACCESS_MEDIA_LOCATION)
+            val mediaPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                vm.refreshMcpAndPermissions()
+                vm.refreshAll()
+            }
+            val requestMediaPermissions: () -> Unit = {
+                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    arrayOf(
+                        Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.ACCESS_MEDIA_LOCATION
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.ACCESS_MEDIA_LOCATION
+                    )
+                } else {
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                mediaPermLauncher.launch(perms)
+            }
+
             // Encrypted backup export/import
             val backupExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
                 if (uri != null && pendingBackupPassphrase.length >= 6) {
@@ -129,11 +156,61 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Voice input (Android SpeechRecognizer Intent)
+            // Voice input fallback (Android SpeechRecognizer Activity Intent)
             val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                 val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 val spoken = matches?.firstOrNull().orEmpty()
-                if (spoken.isNotBlank()) vm.sendMessage(spoken)
+                if (spoken.isNotBlank()) vm.sendMessage(spoken, fromVoice = true)
+            }
+            val launchVoiceFallback: () -> Unit = {
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (vm.activeLang() == "en") Locale.US else Locale.GERMANY)
+                }
+                runCatching { voiceLauncher.launch(intent) }
+            }
+
+            // Inline STT microphone permission
+            val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                if (granted) vm.startVoiceListening(onFallbackIntentNeeded = launchVoiceFallback)
+                else launchVoiceFallback()
+            }
+
+            // Layer 5: Android 11+ OS Trash confirmation dialog (30-day reversible Trash)
+            var pendingTrashCallback by remember { mutableStateOf<((Boolean, String) -> Unit)?>(null) }
+            val mediaTrashLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+                val cb = pendingTrashCallback
+                pendingTrashCallback = null
+                if (res.resultCode == RESULT_OK) {
+                    cb?.invoke(true, "In den 30-Tage-Android-Papierkorb verschoben.")
+                    vm.refreshAll()
+                } else {
+                    cb?.invoke(false, "Papierkorb-Anfrage vom Nutzer abgebrochen.")
+                }
+            }
+            DisposableEffect(Unit) {
+                val container = (application as AndroAIAgentApplication).container
+                container.mediaTrashBridge = { uris, cb ->
+                    runOnUiThread {
+                        val pi = container.mediaGalleryIndexer.createSystemTrashPendingIntent(uris)
+                        if (pi == null) {
+                            cb(false, "System-Papierkorb-Dialog auf diesem Gerät nicht verfügbar (Android 11+ erforderlich).")
+                        } else {
+                            pendingTrashCallback = cb
+                            runCatching {
+                                mediaTrashLauncher.launch(
+                                    androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build()
+                                )
+                            }.onFailure { err ->
+                                pendingTrashCallback = null
+                                cb(false, "Papierkorb-Dialog fehlgeschlagen: ${err.message}")
+                            }
+                        }
+                    }
+                }
+                onDispose {
+                    container.mediaTrashBridge = null
+                }
             }
 
             LaunchedEffect(state.snackbarMessage) {
@@ -365,11 +442,11 @@ class MainActivity : FragmentActivity() {
                                     state = state,
                                     vm = vm,
                                     onVoiceInput = {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (vm.activeLang() == "en") Locale.US else Locale.GERMANY)
+                                        if (vm.hasMicPermission()) {
+                                            vm.startVoiceListening(onFallbackIntentNeeded = launchVoiceFallback)
+                                        } else {
+                                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         }
-                                        runCatching { voiceLauncher.launch(intent) }
                                     },
                                     onOpenModels = { selectedTab = 3 },
                                     onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -404,7 +481,8 @@ class MainActivity : FragmentActivity() {
                                     },
                                     onPickSafFolder = {
                                         safTreePicker.launch(null)
-                                    }
+                                    },
+                                    onRequestMediaPerm = requestMediaPermissions
                                 )
                                 3 -> ModelsTab(
                                     state = state,
@@ -428,6 +506,7 @@ class MainActivity : FragmentActivity() {
                                     onPickSafFolder = {
                                         safTreePicker.launch(null)
                                     },
+                                    onRequestMediaPerm = requestMediaPermissions,
                                     initialSection = systemSection
                                 )
                             }

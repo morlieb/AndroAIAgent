@@ -47,10 +47,12 @@ fun DocsTab(
     state: UiState,
     vm: MainViewModel,
     onPickDocument: () -> Unit,
-    onPickSafFolder: () -> Unit = {}
+    onPickSafFolder: () -> Unit = {},
+    onRequestMediaPerm: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var showAddSheet by remember { mutableStateOf(false) }
+    var subTab by remember { mutableIntStateOf(0) } // 0=Dokumente & Notizen, 1=Galerie-Katalog
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -59,119 +61,257 @@ fun DocsTab(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it; vm.searchDocsAndNotes(it) },
-                        placeholder = { Text("Suche (${state.ftsMode.uppercase()})…") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        shape = RoundedCornerShape(18.dp),
-                        singleLine = true,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = subTab == 0,
+                        onClick = { subTab = 0 },
+                        label = { Text("Dokumente & Notizen", fontSize = 12.sp) },
                         modifier = Modifier.weight(1f)
                     )
-                    FilledTonalIconButton(onClick = onPickSafFolder) {
-                        Icon(
-                            Icons.Default.FolderOpen,
-                            contentDescription = "SAF-Ordner verbinden",
-                            tint = if (state.settings.safFolderUri.isNotBlank()) AmoledColors.Emerald else AmoledColors.TextMuted
-                        )
-                    }
-                    FilledTonalIconButton(onClick = onPickDocument) {
-                        Icon(Icons.Default.UploadFile, contentDescription = "PDF/Dokument importieren", tint = AmoledColors.Cyan)
-                    }
+                    FilterChip(
+                        selected = subTab == 1,
+                        onClick = { subTab = 1 },
+                        label = { Text("Galerie-Katalog (${state.mediaCatalogStats.totalCount})", fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
-            item { Text("Dokumente (${state.documents.size})", style = MaterialTheme.typography.titleMedium) }
-            if (state.documents.isEmpty()) {
-                item { EmptyCard("Tippe oben rechts auf das Upload-Icon, um PDF, Markdown, TXT, CSV oder ICS zu importieren.") }
-            } else {
-                items(state.documents, key = { it.id }) { doc ->
+            if (subTab == 1) {
+                item {
+                    val st = state.mediaCatalogStats
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
-                        border = BorderStroke(1.dp, AmoledColors.Border)
+                        border = BorderStroke(1.dp, AmoledColors.Cyan.copy(alpha = 0.45f))
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(doc.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                StatusBadge(doc.ext.uppercase().ifBlank { "DOC" }, AmoledColors.Cyan)
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Fotos & Videos Katalog", style = MaterialTheme.typography.titleMedium)
+                                StatusBadge(
+                                    if (state.settings.allowMediaDelete) "Lösch-Anfragen AN" else "5-fach gesperrt",
+                                    if (state.settings.allowMediaDelete) AmoledColors.Amber else AmoledColors.Emerald
+                                )
                             }
-                            Text(doc.content.take(180), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "EXIF, GPS-Ort, Gesichter, Schärfe, dHash-Duplikate & optionales Cloud-Vision-Tagging. Keine automatische Löschung!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmoledColors.TextSecondary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                StatusBadge("${st.imageCount} Fotos", AmoledColors.Cyan)
+                                StatusBadge("${st.videoCount} Videos", AmoledColors.Indigo)
+                                StatusBadge("${st.albumCount} Alben", AmoledColors.Violet)
+                                StatusBadge("${st.visionCount} Vision", AmoledColors.Emerald)
+                            }
+                            if (!state.hasMediaGalleryPerm) {
+                                Button(
+                                    onClick = onRequestMediaPerm,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Galerie-Berechtigung erteilen")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { vm.scanMediaGallery() },
+                                    enabled = !state.isScanningMedia,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (state.isScanningMedia) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color(0xFF031525)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Scanne Metadaten…")
+                                    } else {
+                                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Galerie scannen")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            item { Text("Notizen (${state.notes.size})", style = MaterialTheme.typography.titleMedium) }
-            if (state.notes.isEmpty()) {
-                item { EmptyCard("Noch keine Notizen vorhanden.") }
-            } else {
-                items(state.notes, key = { it.id }) { n ->
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
-                        border = BorderStroke(1.dp, AmoledColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(n.title, style = MaterialTheme.typography.titleMedium)
-                            if (n.tags.isNotBlank()) Text("#${n.tags}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
-                            Text(n.content.take(200), style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
-                        }
-                    }
-                }
-            }
-
-            if (state.habits.isNotEmpty()) {
-                item { Text("Habits (${state.habits.size})", style = MaterialTheme.typography.titleMedium) }
-                items(state.habits, key = { it.id }) { h ->
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
-                        border = BorderStroke(1.dp, AmoledColors.Border)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                if (state.recentMediaItems.isEmpty()) {
+                    item { EmptyCard("Noch keine Medien katalogisiert — tippe oben auf 'Galerie scannen'.") }
+                } else {
+                    items(state.recentMediaItems, key = { it.mediaId }) { m ->
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
                         ) {
-                            Column {
-                                Text(h.name, style = MaterialTheme.typography.titleMedium)
-                                Text("Streak: ${h.streak} Tage", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Emerald)
-                            }
-                            FilledTonalButton(onClick = { vm.checkInHabit(h) }, shape = RoundedCornerShape(12.dp)) {
-                                Text("Check-In")
+                            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        m.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    StatusBadge(
+                                        m.category.ifBlank { m.mediaType.uppercase() },
+                                        if (m.mediaType == "video") AmoledColors.Indigo else AmoledColors.Cyan
+                                    )
+                                }
+                                val metaParts = buildList {
+                                    if (m.customAlbum.isNotBlank()) add("Album: ${m.customAlbum}")
+                                    if (m.locationLabel.isNotBlank()) add("📍 ${m.locationLabel}")
+                                    if (m.cameraModel.isNotBlank()) add("📷 ${m.cameraModel}")
+                                    if (m.faceCount > 0) add("👤 ${m.faceCount}")
+                                    if (m.mediaType == "image" && m.sharpness > 0.0) add("Schärfe ${m.sharpness.toInt()}")
+                                    if (m.mediaType == "video" && m.durationMs > 0L) add("${m.durationMs / 1000L}s")
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Text(metaParts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                                }
+                                if (m.aiSummary.isNotBlank()) {
+                                    Text("AI: ${m.aiSummary}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Emerald, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
                 }
-            }
+            } else {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it; vm.searchDocsAndNotes(it) },
+                            placeholder = { Text("Suche (${state.ftsMode.uppercase()})…") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            shape = RoundedCornerShape(18.dp),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalIconButton(onClick = onPickSafFolder) {
+                            Icon(
+                                Icons.Default.FolderOpen,
+                                contentDescription = "SAF-Ordner verbinden",
+                                tint = if (state.settings.safFolderUri.isNotBlank()) AmoledColors.Emerald else AmoledColors.TextMuted
+                            )
+                        }
+                        FilledTonalIconButton(onClick = onPickDocument) {
+                            Icon(Icons.Default.UploadFile, contentDescription = "PDF/Dokument importieren", tint = AmoledColors.Cyan)
+                        }
+                    }
+                }
 
-            if (state.memories.isNotEmpty()) {
-                item { Text("Langzeit-Wissen (${state.memories.size})", style = MaterialTheme.typography.titleMedium) }
-                items(state.memories, key = { it.key }) { mem ->
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
-                        border = BorderStroke(1.dp, AmoledColors.Border)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(mem.key, style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
-                            Text(mem.value, style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                item { Text("Dokumente (${state.documents.size})", style = MaterialTheme.typography.titleMedium) }
+                if (state.documents.isEmpty()) {
+                    item { EmptyCard("Tippe oben rechts auf das Upload-Icon, um PDF, Markdown, TXT, CSV oder ICS zu importieren.") }
+                } else {
+                    items(state.documents, key = { it.id }) { doc ->
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(doc.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                    StatusBadge(doc.ext.uppercase().ifBlank { "DOC" }, AmoledColors.Cyan)
+                                }
+                                Text(doc.content.take(180), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
+                item { Text("Notizen (${state.notes.size})", style = MaterialTheme.typography.titleMedium) }
+                if (state.notes.isEmpty()) {
+                    item { EmptyCard("Noch keine Notizen vorhanden.") }
+                } else {
+                    items(state.notes, key = { it.id }) { n ->
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(n.title, style = MaterialTheme.typography.titleMedium)
+                                if (n.tags.isNotBlank()) Text("#${n.tags}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
+                                Text(n.content.take(200), style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                            }
+                        }
+                    }
+                }
+
+                if (state.habits.isNotEmpty()) {
+                    item { Text("Habits (${state.habits.size})", style = MaterialTheme.typography.titleMedium) }
+                    items(state.habits, key = { it.id }) { h ->
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(h.name, style = MaterialTheme.typography.titleMedium)
+                                    Text("Streak: ${h.streak} Tage", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Emerald)
+                                }
+                                FilledTonalButton(onClick = { vm.checkInHabit(h) }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("Check-In")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.memories.isNotEmpty()) {
+                    item { Text("Langzeit-Wissen (${state.memories.size})", style = MaterialTheme.typography.titleMedium) }
+                    items(state.memories, key = { it.key }) { mem ->
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Border)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(mem.key, style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                Text(mem.value, style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                            }
                         }
                     }
                 }
             }
         }
 
-        FloatingActionButton(
-            onClick = { showAddSheet = true },
-            containerColor = AmoledColors.Cyan,
-            contentColor = Color(0xFF031525),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp)
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "Notiz/Habit/Wissen")
+        if (subTab == 0) {
+            FloatingActionButton(
+                onClick = { showAddSheet = true },
+                containerColor = AmoledColors.Cyan,
+                contentColor = Color(0xFF031525),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Notiz/Habit/Wissen")
+            }
         }
     }
 

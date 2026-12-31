@@ -98,6 +98,64 @@ fun PlanTab(
                 }
             }
 
+            // Google Calendar & Connected Accounts
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                    border = BorderStroke(1.dp, AmoledColors.Indigo.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Google Kalender & Konten", style = MaterialTheme.typography.titleMedium)
+                            TextButton(
+                                onClick = { vm.openGoogleService("calendar") },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Öffnen", fontSize = 11.5.sp)
+                            }
+                        }
+                        if (state.availableCalendars.isEmpty()) {
+                            Text(
+                                "Keine synchronisierten Android-Kalender gefunden oder Berechtigung fehlt.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmoledColors.TextMuted
+                            )
+                        } else {
+                            Text(
+                                "Standard-Schreibkalender:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmoledColors.TextSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = state.settings.defaultCalendarId <= 0L,
+                                    onClick = { vm.setDefaultCalendarId(-1L) },
+                                    label = { Text("Auto (Google zuerst)", fontSize = 11.sp) }
+                                )
+                                state.availableCalendars.filter { it.writable }.forEach { cal ->
+                                    val label = "${cal.displayName.take(18)} (${cal.providerLabel})"
+                                    FilterChip(
+                                        selected = state.settings.defaultCalendarId == cal.id,
+                                        onClick = { vm.setDefaultCalendarId(cal.id) },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Active Timers
             if ((filter == 0 || filter == 3) && state.timers.isNotEmpty()) {
                 item { Text("Aktive Timer", style = MaterialTheme.typography.titleMedium) }

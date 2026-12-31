@@ -419,6 +419,34 @@ class OpenAiCompatClient(
             promptTokens = parsed.promptTokens, completionTokens = parsed.usageTokens
         )
     }
+
+    suspend fun analyzeImageBase64(
+        imageBase64Jpeg: String,
+        promptText: String,
+        model: String? = null,
+        maxTokens: Int = 320
+    ): CompletionResult {
+        val url = "${normalizedV1Base()}/chat/completions"
+        val modelId = model?.takeIf { it.isNotBlank() } ?: cachedModel ?: runCatching { listModels().firstOrNull() }.getOrNull() ?: "local"
+        val contentArr = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", promptText))
+            .put(
+                JSONObject()
+                    .put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageBase64Jpeg"))
+            )
+        val msgArr = JSONArray().put(JSONObject().put("role", "user").put("content", contentArr))
+        val payload = JSONObject()
+            .put("model", modelId)
+            .put("messages", msgArr)
+            .put("max_tokens", maxTokens.coerceIn(64, 1024))
+            .put("temperature", 0.1)
+            .put("stream", false)
+        val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
+        return serialMutex.withLock {
+            executeOnce(url, bodyBytes, stream = false, onToken = null)
+        }
+    }
 }
 
 /**

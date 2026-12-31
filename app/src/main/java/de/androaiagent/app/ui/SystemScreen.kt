@@ -100,6 +100,21 @@ fun ApprovalBottomSheet(
     val formattedArgs = remember(req) { org.json.JSONObject(req.args).toString(2) }
     var editMode by remember(req) { mutableStateOf(false) }
     var editedJson by remember(req) { mutableStateOf(formattedArgs) }
+    var typedPhrase by remember(req) { mutableStateOf("") }
+    var remainingSec by remember(req) { mutableIntStateOf(if (req.requiresDoubleConfirmation) 3 else 0) }
+    val requiredPhrase = req.confirmationPhrase.ifBlank { if (req.lang == "en") "TRASH" else "PAPIERKORB" }
+
+    LaunchedEffect(req.approvalId, req.requiresDoubleConfirmation) {
+        if (req.requiresDoubleConfirmation) {
+            remainingSec = 3
+            while (remainingSec > 0) {
+                kotlinx.coroutines.delay(1000L)
+                remainingSec--
+            }
+        }
+    }
+    val approveEnabled = !req.requiresDoubleConfirmation ||
+        (remainingSec == 0 && typedPhrase.trim().equals(requiredPhrase, ignoreCase = true))
 
     ModalBottomSheet(
         onDismissRequest = { onResult(false, null) },
@@ -116,31 +131,62 @@ fun ApprovalBottomSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
                     shape = CircleShape,
-                    color = (if (req.tainted || req.sensitive) AmoledColors.Amber else AmoledColors.Cyan).copy(alpha = 0.15f),
+                    color = (if (req.requiresDoubleConfirmation) AmoledColors.Crimson else if (req.tainted || req.sensitive) AmoledColors.Amber else AmoledColors.Cyan).copy(alpha = 0.15f),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            if (req.tainted || req.sensitive) Icons.Default.Warning else Icons.Default.VerifiedUser,
+                            if (req.requiresDoubleConfirmation) Icons.Default.DeleteForever else if (req.tainted || req.sensitive) Icons.Default.Warning else Icons.Default.VerifiedUser,
                             contentDescription = null,
-                            tint = if (req.tainted || req.sensitive) AmoledColors.Amber else AmoledColors.Cyan
+                            tint = if (req.requiresDoubleConfirmation) AmoledColors.Crimson else if (req.tainted || req.sensitive) AmoledColors.Amber else AmoledColors.Cyan
                         )
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (req.lang == "de") "Aktion freigeben" else "Approve Action",
+                        if (req.requiresDoubleConfirmation) {
+                            if (req.lang == "de") "Geschützte Lösch-Anfrage" else "Protected Trash Request"
+                        } else {
+                            if (req.lang == "de") "Aktion freigeben" else "Approve Action"
+                        },
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(req.toolName, style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
                 }
                 StatusBadge(
-                    if (req.sensitive) "${req.actionTier.labelDe} · SENSITIV" else req.actionTier.labelDe,
-                    if (req.sensitive) AmoledColors.Crimson else AmoledColors.Amber
+                    if (req.requiresDoubleConfirmation) "5-FACH SCHUTZ"
+                    else if (req.sensitive) "${req.actionTier.labelDe} · SENSITIV"
+                    else req.actionTier.labelDe,
+                    if (req.sensitive || req.requiresDoubleConfirmation) AmoledColors.Crimson else AmoledColors.Amber
                 )
             }
 
-            if (req.tainted || req.warning.isNotBlank()) {
+            if (req.requiresDoubleConfirmation) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmoledColors.Crimson.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, AmoledColors.Crimson.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (req.lang == "en") "5-Layer Media Delete Guard" else "5-fach Medien-Löschschutz aktiv",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AmoledColors.Crimson
+                        )
+                        Text(
+                            if (req.lang == "en") {
+                                "Never auto-approved. After confirmation + biometric check, Android opens the 30-day Trash dialog. Type '$requiredPhrase' to unlock."
+                            } else {
+                                "Nie automatisch. Nach Freigabe + Biometrie folgt der 30-Tage-Android-Papierkorb-Dialog. Tippe '$requiredPhrase' zur Entsperrung."
+                            },
+                            fontSize = 11.5.sp,
+                            color = AmoledColors.TextPrimary
+                        )
+                    }
+                }
+            } else if (req.tainted || req.warning.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = AmoledColors.Amber.copy(alpha = 0.12f),
@@ -157,7 +203,7 @@ fun ApprovalBottomSheet(
 
             Text(req.preview, style = MaterialTheme.typography.bodyMedium, color = AmoledColors.TextSecondary)
 
-            if (editMode) {
+            if (editMode && !req.requiresDoubleConfirmation) {
                 OutlinedTextField(
                     value = editedJson,
                     onValueChange = { editedJson = it },
@@ -182,10 +228,25 @@ fun ApprovalBottomSheet(
                 }
             }
 
-            TextButton(onClick = { editMode = !editMode }) {
-                Icon(if (editMode) Icons.Default.Visibility else Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (editMode) "Vorschau" else "Parameter bearbeiten")
+            if (req.requiresDoubleConfirmation) {
+                OutlinedTextField(
+                    value = typedPhrase,
+                    onValueChange = { typedPhrase = it },
+                    label = {
+                        Text(
+                            if (req.lang == "en") "Type '$requiredPhrase' to confirm"
+                            else "Zur Bestätigung '$requiredPhrase' eintippen"
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                TextButton(onClick = { editMode = !editMode }) {
+                    Icon(if (editMode) Icons.Default.Visibility else Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (editMode) "Vorschau" else "Parameter bearbeiten")
+                }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -197,11 +258,21 @@ fun ApprovalBottomSheet(
                     Text(if (req.lang == "de") "Ablehnen" else "Deny")
                 }
                 Button(
-                    onClick = { onResult(true, if (editMode) editedJson else null) },
+                    onClick = { onResult(true, if (editMode && !req.requiresDoubleConfirmation) editedJson else null) },
+                    enabled = approveEnabled,
+                    colors = if (req.requiresDoubleConfirmation) ButtonDefaults.buttonColors(
+                        containerColor = AmoledColors.Crimson,
+                        contentColor = Color.White
+                    ) else ButtonDefaults.buttonColors(),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (req.lang == "de") "Ausführen" else "Approve")
+                    val label = if (req.requiresDoubleConfirmation && remainingSec > 0) {
+                        if (req.lang == "de") "Warten (${remainingSec}s)" else "Wait (${remainingSec}s)"
+                    } else {
+                        if (req.lang == "de") "Ausführen" else "Approve"
+                    }
+                    Text(label)
                 }
             }
         }
@@ -219,6 +290,7 @@ fun SystemTab(
     onImportBackup: (String) -> Unit,
     onRequestContactsPerm: () -> Unit = {},
     onPickSafFolder: () -> Unit = {},
+    onRequestMediaPerm: () -> Unit = {},
     initialSection: Int = 0
 ) {
     var section by remember(initialSection) { mutableIntStateOf(initialSection) } // 0=Cron & Tasks, 1=14T Pro & HyperOS, 2=Sicherheit & Backup, 3=Externe API, 4=MCP & Tools
@@ -255,7 +327,8 @@ fun SystemTab(
                             state = state,
                             vm = vm,
                             onRequestContactsPerm = onRequestContactsPerm,
-                            onPickSafFolder = onPickSafFolder
+                            onPickSafFolder = onPickSafFolder,
+                            onRequestMediaPerm = onRequestMediaPerm
                         )
                     }
                 }
@@ -460,6 +533,46 @@ fun SystemTab(
                             }
                         }
                     }
+
+                    item {
+                        val cfg = state.settings
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Indigo.copy(alpha = 0.4f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Sprachpipeline (STT & TTS)", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Streaming-Spracherkennung mit Offline-Vorzug, AudioFocus-Ducking, Barge-In & Hands-Free-Loop.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                ToggleRow("Antworten nach Spracheingabe vorlesen", cfg.voiceAutoSpeak) { v ->
+                                    vm.updateSettings { it.copy(voiceAutoSpeak = v) }
+                                }
+                                ToggleRow("Hands-Free-Gesprächsloop als Standard", cfg.voiceHandsFreeLoop) { v ->
+                                    vm.updateSettings { it.copy(voiceHandsFreeLoop = v) }
+                                }
+                                ToggleRow("Offline-STT bevorzugen (API 33+)", cfg.voicePreferOffline) { v ->
+                                    vm.updateSettings { it.copy(voicePreferOffline = v) }
+                                }
+                                Text("Sprechgeschwindigkeit (TTS)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(0.85f to "0.85×", 1.0f to "1.0×", 1.15f to "1.15×", 1.3f to "1.3×").forEach { (rate, lbl) ->
+                                        FilterChip(
+                                            selected = kotlin.math.abs(cfg.voiceSpeechRate - rate) < 0.04f,
+                                            onClick = { vm.updateSettings { it.copy(voiceSpeechRate = rate) } },
+                                            label = { Text(lbl, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 2 -> {
@@ -560,6 +673,40 @@ fun SystemTab(
                                 ToggleRow("Biometrische App-Sperre", cfg.biometricAppLock) { v -> vm.updateSettings { it.copy(biometricAppLock = v) } }
                                 ToggleRow("Biometrie bei sensitiven Aktionen", cfg.biometricSensitiveHitl) { v -> vm.updateSettings { it.copy(biometricSensitiveHitl = v) } }
                                 ToggleRow("Screenshot-Schutz (FLAG_SECURE)", cfg.privacyFlagSecure) { v -> vm.updateSettings { it.copy(privacyFlagSecure = v) } }
+                            }
+                        }
+                    }
+
+                    item {
+                        val cfg = state.settings
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(
+                                1.dp,
+                                if (cfg.allowMediaDelete) AmoledColors.Amber.copy(alpha = 0.6f) else AmoledColors.Emerald.copy(alpha = 0.5f)
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Medien-Löschschutz (5-fach)", style = MaterialTheme.typography.titleMedium)
+                                    StatusBadge(
+                                        if (cfg.allowMediaDelete) "ANFRAGEN AN" else "GESPERRT",
+                                        if (cfg.allowMediaDelete) AmoledColors.Amber else AmoledColors.Emerald
+                                    )
+                                }
+                                Text(
+                                    "1) Standardmäßig komplett deaktiviert · 2) Taint-Sperre nach externen Daten · 3) Nie Auto-Freigabe (auch Stufe 4) · 4) 3s Countdown + 'PAPIERKORB' eintippen + Biometrie · 5) Max. 5 Dateien & nur 30-Tage-Android-Papierkorb.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                ToggleRow("Medien-Papierkorb-Anfragen erlauben", cfg.allowMediaDelete) { v ->
+                                    vm.setAllowMediaDelete(v)
+                                }
                             }
                         }
                     }

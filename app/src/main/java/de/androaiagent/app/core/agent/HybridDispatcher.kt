@@ -37,6 +37,33 @@ object HybridDispatcher {
     private val listCronRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:zeig(?:e)?|list(?:e)?|show)\\s+(?:mir\\s+)?(?:alle\\s+|all\\s+|meine\\s+|my\\s+)?(?:cronjobs?|chronjobs?|cron\\s+jobs?)\\s*[?.!]*\\s*$", RegexOption.IGNORE_CASE)
     private val listHabitsRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:zeig(?:e)?|list(?:e)?|show)\\s+(?:mir\\s+)?(?:alle\\s+|all\\s+|meine\\s+|my\\s+)?(?:habits?|gewohnheiten)\\s*[?.!]*\\s*$", RegexOption.IGNORE_CASE)
     private val deviceStatusRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:akku(?:status)?|batterie(?:status)?|battery(?:\\s+status)?|device\\s+status|handy\\s+status|temperatur)\\s*[?.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val nowPlayingRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:was\\s+läuft(?:\\s+gerade)?|welcher\\s+(?:song|titel|track)\\s+läuft(?:\\s+gerade)?|now\\s+playing|what(?:'s|\\s+is)\\s+playing(?:\\s+right\\s+now)?)\\s*[?.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val mediaPauseRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:musik|song|wiedergabe|video|media|music)?\\s*(?:pausier(?:e|en)?|pause)\\s*[.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val mediaPlayRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:musik|song|wiedergabe|media|music)\\s+(?:fortsetzen|weiter|starten|play|resume)\\s*[.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val mediaNextRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:nächste[rn]?\\s+(?:song|titel|track)|skip(?:\\s+song|\\s+track)?|next\\s+(?:song|track)|musik\\s+weiter)\\s*[.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val mediaPrevRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:vorherige[rn]?\\s+(?:song|titel|track)|letzte[rn]?\\s+(?:song|titel|track)|previous\\s+(?:song|track)|prev\\s+track)\\s*[.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val mediaStopRegex = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:musik|wiedergabe|media|music)\\s+(?:stopp(?:en)?|stop|aus)\\s*[.!]*\\s*$", RegexOption.IGNORE_CASE)
+    private val youtubeSearchRegex = Regex(
+        "^\\s*(?:bitte\\s+|please\\s+)?(?:(?:such(?:e)?|find(?:e)?|spiel(?:e)?|öffn(?:e)?|zeig(?:e)?|search|find|play|open|watch)\\s+)?(?:auf\\s+|in\\s+|on\\s+)?(youtube\\s+music|yt\\s+music|youtube)\\s*(?:nach\\s+|for\\s+|video\\s+|song\\s+|[:\\-])?\\s*(.+?)\\s*[.!]*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val youtubeTrailingRegex = Regex(
+        "^\\s*(?:bitte\\s+|please\\s+)?(?:such(?:e)?|find(?:e)?|spiel(?:e)?|öffn(?:e)?|search|find|play|watch)\\s+(?:nach\\s+|for\\s+)?(.+?)\\s+(?:auf|in|on)\\s+(youtube\\s+music|yt\\s+music|youtube)\\s*[.!]*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val spotifyLeadingRegex = Regex(
+        "^\\s*(?:bitte\\s+|please\\s+)?(?:(?:such(?:e)?|find(?:e)?|spiel(?:e)?|öffn(?:e)?|search|find|play|open)\\s+)?(?:auf\\s+|in\\s+|on\\s+)?spotify\\s*(?:nach\\s+|for\\s+|song\\s+|[:\\-])?\\s*(.+?)\\s*[.!]*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val spotifyTrailingRegex = Regex(
+        "^\\s*(?:bitte\\s+|please\\s+)?(?:such(?:e)?|find(?:e)?|spiel(?:e)?|öffn(?:e)?|search|find|play)\\s+(?:nach\\s+|for\\s+)?(.+?)\\s+(?:auf|in|on)\\s+spotify\\s*[.!]*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val mapsNavigateRegex = Regex(
+        "^\\s*(?:bitte\\s+|please\\s+)?(?:navigier(?:e)?\\s+(?:mich\\s+)?(?:nach|zu|zum|zur)|route\\s+(?:nach|zu|zum|zur)|navigate\\s+to|directions\\s+to)\\s+(.+?)\\s*[.!]*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val fastPathQuestionGuard = Regex("\\b(wie|warum|was\\s+ist|erklär\\w*|how|why|what\\s+is|explain\\w*)\\b", RegexOption.IGNORE_CASE)
     private val mathRegex = Regex("^\\s*(?:rechne|berechne|calc(?:ulate)?)\\s*[:\\-]?\\s*([0-9+\\-*/^().,\\s%a-zA-Z]+?)\\s*[?.!]*\\s*$", RegexOption.IGNORE_CASE)
     private val convertRegex = Regex("^\\s*(?:rechne|wandle|convert)\\s+(\\d+(?:[.,]\\d+)?)\\s*(km|mi|m|ft|cm|in|kg|lb|lbs|g|oz|c|f|°c|°f|k|l|gal)\\s+(?:in|to|zu)\\s+(km|mi|m|ft|cm|in|kg|lb|lbs|g|oz|c|f|°c|°f|k|l|gal)\\s*(?:um)?\\s*[?.!]*\\s*$", RegexOption.IGNORE_CASE)
     private val isoDateRegex = Regex("\\b(20\\d{2}-\\d{2}-\\d{2})\\b")
@@ -98,6 +125,52 @@ object HybridDispatcher {
         if (reconcileRegex.matches(text)) return FastPathMatch("reconcile_todos", mapOf("days_ahead" to 14))
         if (autoPlanRegex.matches(text)) return FastPathMatch("auto_plan_day", mapOf("date_str" to LocalDate.now().toString()))
         if (deviceStatusRegex.matches(text)) return FastPathMatch("android_device_status", emptyMap())
+        if (nowPlayingRegex.matches(text)) return FastPathMatch("media_now_playing", emptyMap())
+        if (mediaPauseRegex.matches(text)) return FastPathMatch("media_control", mapOf("command" to "pause"))
+        if (mediaPlayRegex.matches(text)) return FastPathMatch("media_control", mapOf("command" to "play"))
+        if (mediaNextRegex.matches(text)) return FastPathMatch("media_control", mapOf("command" to "next"))
+        if (mediaPrevRegex.matches(text)) return FastPathMatch("media_control", mapOf("command" to "previous"))
+        if (mediaStopRegex.matches(text)) return FastPathMatch("media_control", mapOf("command" to "stop"))
+        if (!fastPathQuestionGuard.containsMatchIn(text)) {
+            youtubeTrailingRegex.matchEntire(text)?.let { m ->
+                val query = m.groupValues[1].trim()
+                val targetRaw = m.groupValues[2].lowercase()
+                val target = if ("music" in targetRaw) "youtube_music" else "youtube"
+                val autoplay = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:spiel(?:e)?|play)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                if (query.isNotEmpty()) {
+                    return FastPathMatch("media_search_youtube", mapOf("query" to query, "target" to target, "autoplay" to autoplay))
+                }
+            }
+            youtubeSearchRegex.matchEntire(text)?.let { m ->
+                val targetRaw = m.groupValues[1].lowercase()
+                val query = m.groupValues[2].trim().removePrefix("nach ").removePrefix("for ").trim()
+                val target = if ("music" in targetRaw) "youtube_music" else "youtube"
+                val autoplay = Regex("^\\s*(?:bitte\\s+|please\\s+)?(?:spiel(?:e)?|play)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                if (query.isNotEmpty()) {
+                    return FastPathMatch("media_search_youtube", mapOf("query" to query, "target" to target, "autoplay" to autoplay))
+                }
+            }
+            spotifyTrailingRegex.matchEntire(text)?.let { m ->
+                val query = m.groupValues[1].trim()
+                val autoplay = !Regex("\\b(such(?:e)?|find(?:e)?|search)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                if (query.isNotEmpty()) {
+                    return FastPathMatch("media_search_spotify", mapOf("query" to query, "media_type" to "any", "autoplay" to autoplay))
+                }
+            }
+            spotifyLeadingRegex.matchEntire(text)?.let { m ->
+                val query = m.groupValues[1].trim().removePrefix("nach ").removePrefix("for ").trim()
+                val autoplay = !Regex("\\b(such(?:e)?|find(?:e)?|search)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                if (query.isNotEmpty()) {
+                    return FastPathMatch("media_search_spotify", mapOf("query" to query, "media_type" to "any", "autoplay" to autoplay))
+                }
+            }
+            mapsNavigateRegex.matchEntire(text)?.let { m ->
+                val dest = m.groupValues[1].trim()
+                if (dest.isNotEmpty()) {
+                    return FastPathMatch("open_google_service", mapOf("service" to "maps_navigate", "query" to dest))
+                }
+            }
+        }
         if (listCronRegex.matches(text)) return FastPathMatch("list_cron_jobs", mapOf("status" to "all"))
         if (listHabitsRegex.matches(text)) return FastPathMatch("list_habits", emptyMap())
 

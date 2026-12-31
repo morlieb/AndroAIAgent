@@ -115,7 +115,14 @@ data class UiState(
     val contextUsage: de.androaiagent.app.core.agent.ContextUsageSnapshot = de.androaiagent.app.core.agent.ContextUsageSnapshot(),
     // v3.1.0 Hermes-style Multi-Chat Sessions
     val chatSessions: List<de.androaiagent.app.data.ChatSessionItem> = emptyList(),
-    val activeSessionId: String = "default"
+    val activeSessionId: String = "default",
+    // v3.4.0 Voice, Google Calendar & Media Catalog
+    val voiceState: de.androaiagent.app.android.VoiceState = de.androaiagent.app.android.VoiceState(),
+    val availableCalendars: List<de.androaiagent.app.core.agent.CalendarAccountInfo> = emptyList(),
+    val mediaCatalogStats: de.androaiagent.app.data.MediaCatalogStats = de.androaiagent.app.data.MediaCatalogStats(),
+    val recentMediaItems: List<de.androaiagent.app.data.MediaCatalogItem> = emptyList(),
+    val isScanningMedia: Boolean = false,
+    val hasMediaGalleryPerm: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -170,6 +177,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.modelDownloader.progress.collect { dp ->
                 _state.update { it.copy(downloadProgress = dp) }
+            }
+        }
+
+        // Mirror voice pipeline state into UiState
+        viewModelScope.launch {
+            container.voicePipeline.state.collect { vs ->
+                _state.update { it.copy(voiceState = vs) }
             }
         }
 
@@ -281,7 +295,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastPrefillTps = container.embeddedLlama.lastPrefillTps,
                     lastDecodeTps = container.embeddedLlama.lastDecodeTps,
                     lastPrefixReused = container.embeddedLlama.lastPrefixReused,
-                    storageFreeGb = freeGb
+                    storageFreeGb = freeGb,
+                    availableCalendars = container.androidBridge.listAndroidCalendars(),
+                    mediaCatalogStats = container.mediaCatalog.stats(),
+                    recentMediaItems = container.mediaCatalog.search(limit = 30),
+                    hasMediaGalleryPerm = container.mediaGalleryIndexer.hasGalleryPermission()
                 )
             }
         }
@@ -622,7 +640,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(pendingSharedContext = null) }
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(text: String, fromVoice: Boolean = false) {
         val prompt = text.trim()
         if (prompt.isEmpty() || _state.value.isBusy) return
         val sessionId = _state.value.activeSessionId.ifBlank { "default" }
@@ -635,6 +653,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val msg = if (mode == EngineMode.EXTERNAL_OPENAI_API) "Cloud-Agent läuft…" else "Lokale Inferenz läuft…"
                 AgentForegroundService.startOrUpdate(app, "AndroAIAgent", msg)
             }
+            var finalReply: String? = null
             try {
                 val hint = currentModelHint(_state.value.settings)
                 container.repos.chat.touchSession(sessionId, autoTitleFromPrompt = prompt, modelHint = hint)
@@ -645,12 +664,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 refreshAll()
                 val resp = container.agentEngine.runTurn(prompt, externalContext = shared)
+                finalReply = resp.reply
                 val traceLines = resp.trace.map { it.message }
                 container.repos.chat.append("assistant", resp.reply, traceLines, sessionId = sessionId)
             } finally {
                 AgentForegroundService.stop(app)
                 _state.update { it.copy(isBusy = false, liveStatus = "", streamingText = "") }
                 refreshAll()
+                val cfg = _state.value.settings
+                val handsFreeLoop = _state.value.voiceState.handsFreeActive || (fromVoice && cfg.voiceHandsFreeLoop)
+                val speakNow = finalReply != null && ((fromVoice && cfg.voiceAutoSpeak) || handsFreeLoop)
+                if (speakNow && finalReply != null) {
+                    container.voicePipeline.speak(
+                        text = finalReply,
+                        lang = activeLang(),
+                        speechRate = cfg.voiceSpeechRate,
+                        onFinished = {
+                            if (_state.value.voiceState.handsFreeActive || (fromVoice && _state.value.settings.voiceHandsFreeLoop)) {
+                                startVoiceListening()
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -674,13 +709,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else null
 
-        if (approved && _state.value.settings.biometricSensitiveHitl && req.sensitive) {
+        val needsBio = req.requireBiometric || (_state.value.settings.biometricSensitiveHitl && req.sensitive)
+        if (approved && needsBio) {
             val hook = biometricHitlHook
             if (hook != null) {
                 hook(req) { ok ->
                     if (ok) activeApprovalDeferred?.complete(ApprovalDecision(true, parsedArgs))
                     else activeApprovalDeferred?.complete(ApprovalDecision(false))
                 }
+                return
+            } else if (req.requireBiometric) {
+                toast("Biometrie-Prüfung nicht verfügbar — geschützte Aktion abgebrochen.")
+                activeApprovalDeferred?.complete(ApprovalDecision(false))
                 return
             }
         }
@@ -813,7 +853,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun speakText(text: String) {
-        container.androidBridge.speak(text, activeLang())
+        container.voicePipeline.speak(text, activeLang(), _state.value.settings.voiceSpeechRate)
+    }
+
+    fun hasMicPermission(): Boolean = container.voicePipeline.hasMicPermission()
+
+    fun startVoiceListening(onFallbackIntentNeeded: () -> Unit = {}) {
+        container.voicePipeline.startListening(
+            lang = activeLang(),
+            preferOffline = _state.value.settings.voicePreferOffline,
+            onFinal = { spoken -> sendMessage(spoken, fromVoice = true) },
+            onFallbackIntentNeeded = onFallbackIntentNeeded
+        )
+    }
+
+    fun stopVoiceListening() {
+        container.voicePipeline.stopListening()
+    }
+
+    fun stopSpeaking() {
+        container.voicePipeline.stopSpeaking()
+    }
+
+    fun clearVoiceError() {
+        container.voicePipeline.clearError()
+    }
+
+    fun toggleHandsFreeVoice(onFallbackIntentNeeded: () -> Unit = {}) {
+        val next = !_state.value.voiceState.handsFreeActive
+        container.voicePipeline.setHandsFreeActive(next)
+        if (next) {
+            if (hasMicPermission()) {
+                startVoiceListening(onFallbackIntentNeeded = onFallbackIntentNeeded)
+            } else {
+                toast("Bitte zuerst das Mikrofon antippen, um die Berechtigung zu erteilen.")
+            }
+        } else {
+            container.voicePipeline.stopSpeaking()
+        }
+    }
+
+    fun setDefaultCalendarId(calendarId: Long) {
+        updateSettings { it.copy(defaultCalendarId = calendarId) }
+        toast(if (calendarId <= 0L) "Standardkalender: Auto (Google zuerst)" else "Standardkalender gespeichert (#$calendarId)")
+    }
+
+    fun scanMediaGallery() {
+        if (_state.value.isScanningMedia) return
+        if (!container.mediaGalleryIndexer.hasGalleryPermission()) {
+            toast("Galerie-Berechtigung fehlt.")
+            return
+        }
+        _state.update { it.copy(isScanningMedia = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val summary = container.mediaGalleryIndexer.scanAndIndex(
+                    repo = container.mediaCatalog,
+                    limit = 80,
+                    mediaType = "all",
+                    sinceDays = 0,
+                    analyzeVisual = true
+                )
+                toast("Scan fertig: ${summary.scannedImages} Fotos, ${summary.scannedVideos} Videos indexiert.")
+            } catch (e: Exception) {
+                toast("Galerie-Scan fehlgeschlagen: ${e.message}")
+            } finally {
+                _state.update { it.copy(isScanningMedia = false) }
+                refreshAll()
+            }
+        }
+    }
+
+    fun setAllowMediaDelete(allowed: Boolean) {
+        container.policy.allowMediaDelete = allowed
+        updateSettings { it.copy(allowMediaDelete = allowed) }
+        toast(
+            if (allowed) "Papierkorb-Anfragen entsperrt (bleiben 5-fach gesichert)."
+            else "Medien-Löschschutz vollständig gesperrt (Standard)."
+        )
+    }
+
+    fun openGoogleService(service: String, query: String = "") {
+        val (_, msg) = container.deviceControl.openGoogleService(service, query)
+        toast(msg)
     }
 
     fun runDailyBriefing() {
@@ -889,7 +1011,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val (ok, item, msg) = container.repos.calendar.create(title, startIso, durationMin, location, lang = activeLang())
             if (ok && item != null && _state.value.settings.syncAndroidCalendar) {
-                container.androidBridge.writeAndroidCalendarEvent(item.title, item.startIso, item.endIso, item.location, "")
+                container.androidBridge.writeAndroidCalendarEvent(
+                    item.title,
+                    item.startIso,
+                    item.endIso,
+                    item.location,
+                    "",
+                    savedDefaultId = _state.value.settings.defaultCalendarId
+                )
             }
             toast(msg)
             refreshAll()
@@ -1119,7 +1248,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 telemetry = container.androidBridge.getTelemetry(),
                 hasNotifListener = de.androaiagent.app.android.NotificationInboxStore.isListenerEnabled(getApplication()),
                 hasDndAccess = container.deviceControl.hasDndAccess(),
-                hasContactsPerm = container.deviceControl.hasContactsPermission()
+                hasContactsPerm = container.deviceControl.hasContactsPermission(),
+                hasMediaGalleryPerm = container.mediaGalleryIndexer.hasGalleryPermission(),
+                availableCalendars = container.androidBridge.listAndroidCalendars(),
+                mediaCatalogStats = container.mediaCatalog.stats()
             )
         }
     }

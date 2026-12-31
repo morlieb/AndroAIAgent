@@ -655,13 +655,98 @@ fun ChatTab(
             }
         }
 
+        // Live Voice Pipeline Bar (listening / RMS / speaking / hands-free)
+        val vs = state.voiceState
+        AnimatedVisibility(visible = vs.isListening || vs.isSpeaking || vs.handsFreeActive || !vs.errorMessage.isNullOrBlank()) {
+            Surface(
+                color = AmoledColors.SurfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        !vs.errorMessage.isNullOrBlank() -> AmoledColors.Amber.copy(alpha = 0.6f)
+                        vs.isListening -> AmoledColors.Crimson.copy(alpha = 0.7f)
+                        vs.isSpeaking -> AmoledColors.Cyan.copy(alpha = 0.7f)
+                        else -> AmoledColors.Emerald.copy(alpha = 0.6f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            vs.isListening -> Icons.Default.GraphicEq
+                            vs.isSpeaking -> Icons.AutoMirrored.Filled.VolumeUp
+                            else -> Icons.Default.HeadsetMic
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            vs.isListening -> AmoledColors.Crimson
+                            vs.isSpeaking -> AmoledColors.Cyan
+                            else -> AmoledColors.Emerald
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val label = when {
+                            !vs.errorMessage.isNullOrBlank() -> vs.errorMessage
+                            vs.isListening && vs.partialTranscript.isNotBlank() -> vs.partialTranscript
+                            vs.isListening -> if (vs.offlineSttActive) "Höre zu (Offline-STT)…" else "Höre zu…"
+                            vs.isSpeaking -> "Spricht Antwort… (Mikro = Unterbrechen)"
+                            vs.handsFreeActive -> "Hands-Free aktiv"
+                            else -> ""
+                        }
+                        Text(
+                            label,
+                            fontSize = 11.5.sp,
+                            color = if (!vs.errorMessage.isNullOrBlank()) AmoledColors.Amber else AmoledColors.TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (vs.isListening) {
+                            LinearProgressIndicator(
+                                progress = { vs.rmsDb.coerceIn(0.05f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(4.dp)),
+                                color = AmoledColors.Crimson,
+                                trackColor = AmoledColors.Border
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            if (vs.isListening) vm.stopVoiceListening()
+                            if (vs.isSpeaking) vm.stopSpeaking()
+                            if (vs.handsFreeActive) vm.toggleHandsFreeVoice()
+                            vm.clearVoiceError()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Stopp", fontSize = 11.sp, color = AmoledColors.Crimson)
+                    }
+                }
+            }
+        }
+
         // Floating rounded pill composer
         Surface(
             color = AmoledColors.Surface,
             shape = RoundedCornerShape(28.dp),
             border = BorderStroke(
                 1.dp,
-                if (state.isBusy) AmoledColors.Cyan.copy(alpha = 0.55f) else AmoledColors.Border
+                when {
+                    vs.isListening -> AmoledColors.Crimson.copy(alpha = 0.65f)
+                    state.isBusy -> AmoledColors.Cyan.copy(alpha = 0.55f)
+                    else -> AmoledColors.Border
+                }
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -673,11 +758,34 @@ fun ChatTab(
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onVoiceInput) {
+                IconButton(
+                    onClick = {
+                        when {
+                            vs.isListening -> vm.stopVoiceListening()
+                            vs.isSpeaking -> {
+                                vm.stopSpeaking()
+                                onVoiceInput()
+                            }
+                            else -> onVoiceInput()
+                        }
+                    },
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Icon(
-                        Icons.Default.Mic,
-                        contentDescription = "Spracheingabe",
-                        tint = AmoledColors.Indigo
+                        if (vs.isListening) Icons.Default.GraphicEq else Icons.Default.Mic,
+                        contentDescription = if (vs.isListening) "Aufnahme stoppen" else "Spracheingabe",
+                        tint = if (vs.isListening) AmoledColors.Crimson else AmoledColors.Indigo
+                    )
+                }
+                IconButton(
+                    onClick = { vm.toggleHandsFreeVoice() },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        Icons.Default.HeadsetMic,
+                        contentDescription = "Hands-Free Sprachmodus",
+                        tint = if (vs.handsFreeActive) AmoledColors.Emerald else AmoledColors.TextMuted,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 TextField(
@@ -685,7 +793,7 @@ fun ChatTab(
                     onValueChange = { input = it },
                     placeholder = {
                         Text(
-                            "Nachricht an AndroAIAgent…",
+                            if (vs.isListening) "Sprich jetzt…" else "Nachricht an AndroAIAgent…",
                             color = AmoledColors.TextMuted,
                             fontSize = 14.sp
                         )
@@ -807,7 +915,7 @@ private fun OnboardingWelcomeCard(
             color = AmoledColors.TextSecondary
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            StatusBadge("52 MCP Tools", AmoledColors.Indigo)
+            StatusBadge("${if (state.mcpStats.totalTools > 0) state.mcpStats.totalTools else 66} MCP Tools", AmoledColors.Indigo)
             StatusBadge("16-KB Aligned", AmoledColors.Emerald)
             StatusBadge("Zero Cloud", AmoledColors.Cyan)
             if (state.activeIsaTier.isNotBlank()) {

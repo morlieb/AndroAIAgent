@@ -30,7 +30,8 @@ fun McpToolsSection(
     state: UiState,
     vm: MainViewModel,
     onRequestContactsPerm: () -> Unit,
-    onPickSafFolder: () -> Unit
+    onPickSafFolder: () -> Unit,
+    onRequestMediaPerm: () -> Unit = {}
 ) {
     var expandedCatId by remember { mutableStateOf<String?>(null) }
     var showAddServer by remember { mutableStateOf(false) }
@@ -212,6 +213,12 @@ fun McpToolsSection(
                     granted = state.settings.safFolderUri.isNotBlank(),
                     hint = state.settings.safFolderName.ifBlank { "ACTION_OPEN_DOCUMENT_TREE · keine breite Speicher-Permission" },
                     onClick = onPickSafFolder
+                )
+                PermissionActionRow(
+                    title = if (isEn) "Photos & Videos (Gallery Catalog)" else "Fotos & Videos (Galerie-Katalog)",
+                    granted = state.hasMediaGalleryPerm,
+                    hint = "READ_MEDIA_IMAGES / VIDEO / ACCESS_MEDIA_LOCATION · kein stilles Löschen",
+                    onClick = onRequestMediaPerm
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

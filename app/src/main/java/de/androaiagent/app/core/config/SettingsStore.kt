@@ -58,7 +58,14 @@ data class AgentSettings(
     val mcpSubagentEnabled: Boolean = true,
     val ephemeralMcpPruning: Boolean = true,
     // v3.1 Hermes-style multi-chat sessions
-    val activeSessionId: String = "default"
+    val activeSessionId: String = "default",
+    // v3.4 Calendar, Media Safety & Voice Pipeline
+    val defaultCalendarId: Long = -1L,
+    val allowMediaDelete: Boolean = false,
+    val voiceAutoSpeak: Boolean = true,
+    val voiceHandsFreeLoop: Boolean = false,
+    val voicePreferOffline: Boolean = true,
+    val voiceSpeechRate: Float = 1.05f
 ) {
     fun resolvedApprovalTier(): ApprovalTier = approvalTier ?: ApprovalTier.fromHitlMode(hitlMode)
 }
@@ -129,7 +136,13 @@ class SettingsStore(context: Context) {
             deviceControlAllowed = prefs.getBoolean("deviceControlAllowed", true),
             mcpSubagentEnabled = prefs.getBoolean("mcpSubagentEnabled", true),
             ephemeralMcpPruning = prefs.getBoolean("ephemeralMcpPruning", true),
-            activeSessionId = prefs.getString("activeSessionId", "default")?.ifBlank { "default" } ?: "default"
+            activeSessionId = prefs.getString("activeSessionId", "default")?.ifBlank { "default" } ?: "default",
+            defaultCalendarId = prefs.getLong("defaultCalendarId", -1L),
+            allowMediaDelete = prefs.getBoolean("allowMediaDelete", false),
+            voiceAutoSpeak = prefs.getBoolean("voiceAutoSpeak", true),
+            voiceHandsFreeLoop = prefs.getBoolean("voiceHandsFreeLoop", false),
+            voicePreferOffline = prefs.getBoolean("voicePreferOffline", true),
+            voiceSpeechRate = prefs.getFloat("voiceSpeechRate", 1.05f).coerceIn(0.75f, 1.50f)
         )
     }
 
@@ -177,6 +190,12 @@ class SettingsStore(context: Context) {
             .putBoolean("mcpSubagentEnabled", settings.mcpSubagentEnabled)
             .putBoolean("ephemeralMcpPruning", settings.ephemeralMcpPruning)
             .putString("activeSessionId", settings.activeSessionId.ifBlank { "default" })
+            .putLong("defaultCalendarId", settings.defaultCalendarId)
+            .putBoolean("allowMediaDelete", settings.allowMediaDelete)
+            .putBoolean("voiceAutoSpeak", settings.voiceAutoSpeak)
+            .putBoolean("voiceHandsFreeLoop", settings.voiceHandsFreeLoop)
+            .putBoolean("voicePreferOffline", settings.voicePreferOffline)
+            .putFloat("voiceSpeechRate", settings.voiceSpeechRate.coerceIn(0.75f, 1.50f))
             .apply()
     }
 

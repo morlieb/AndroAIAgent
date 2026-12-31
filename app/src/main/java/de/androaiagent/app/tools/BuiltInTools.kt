@@ -2,6 +2,7 @@ package de.androaiagent.app.tools
 
 import android.content.Context
 import de.androaiagent.app.android.AndroidSystemBridge
+import de.androaiagent.app.android.DeviceControlAdapter
 import de.androaiagent.app.android.NotificationChannels
 import de.androaiagent.app.android.TimerAlarmScheduler
 import de.androaiagent.app.core.agent.CronParser
@@ -31,7 +32,9 @@ object BuiltInTools {
         android: AndroidSystemBridge,
         combinedEventsProvider: (Int) -> List<SimpleEvent>,
         dailyBriefingProvider: (String) -> String,
-        syncAndroidCalendarProvider: () -> Boolean
+        syncAndroidCalendarProvider: () -> Boolean,
+        defaultCalendarIdProvider: () -> Long = { -1L },
+        deviceControl: DeviceControlAdapter? = null
     ) {
         // ─── TIMERS ───────────────────────────────────────────────────────
         registry.register(
@@ -344,24 +347,60 @@ object BuiltInTools {
             )
         )
 
-        // ─── CALENDAR ─────────────────────────────────────────────────────
+        // ─── CALENDAR (Local + Google / Exchange / CalDAV via CalendarContract) ──
+        registry.register(
+            ToolSpec(
+                name = "list_calendars",
+                category = "calendar",
+                permission = PermissionLevel.READ_ONLY,
+                descriptionDe = "Listet alle verfügbaren Android-/Google-/Exchange-/CalDAV-Kalenderkonten mit ID & Schreibrecht.",
+                descriptionEn = "Lists all available Android/Google/Exchange/CalDAV calendar accounts with ID and write access.",
+                params = emptyList(),
+                keywordsDe = listOf("kalender", "google", "konten", "liste", "account"),
+                keywordsEn = listOf("calendars", "google", "accounts", "list"),
+                handler = { _, lang ->
+                    val cals = android.listAndroidCalendars()
+                    if (cals.isEmpty()) {
+                        ToolResult(true, if (lang == "en") "No synced calendars found (check READ_CALENDAR permission)." else "Keine synchronisierten Kalender gefunden (READ_CALENDAR prüfen).")
+                    } else {
+                        val defId = defaultCalendarIdProvider()
+                        val lines = cals.map { c ->
+                            val flags = buildList {
+                                add(c.providerLabel.uppercase())
+                                if (c.isPrimary) add("PRIMARY")
+                                if (c.id == defId) add("DEFAULT")
+                                add(if (c.writable) "RW" else "RO")
+                            }.joinToString(",")
+                            "- [id=${c.id}] ${c.displayName} (${c.accountName.ifBlank { "-" }}) [$flags]"
+                        }
+                        ToolResult(true, lines.joinToString("\n"))
+                    }
+                }
+            )
+        )
+
         registry.register(
             ToolSpec(
                 name = "create_calendar_event",
                 category = "calendar",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
                 actionTier = ActionTier.LOCAL_DATA,
-                descriptionDe = "Erstellt Kalendereintrag (title, start_iso='YYYY-MM-DD HH:MM', duration_min, location?).",
-                descriptionEn = "Creates calendar event (title, start_iso='YYYY-MM-DD HH:MM', duration_min, location?).",
+                descriptionDe = "Erstellt Kalendereintrag (auch Google Kalender, RRULE, Ganztägig, Erinnerung, Gäste).",
+                descriptionEn = "Creates calendar event (incl. Google Calendar, RRULE, all-day, reminder, attendees).",
                 params = listOf(
                     ToolParam("title", "string", required = true, maxLength = 140),
                     ToolParam("start_iso", "string", required = true, maxLength = 30),
                     ToolParam("duration_min", "integer", minInt = 5, maxInt = 1440, defaultValue = 60),
                     ToolParam("location", "string", defaultValue = "", maxLength = 140),
-                    ToolParam("description", "string", defaultValue = "", maxLength = 400)
+                    ToolParam("description", "string", defaultValue = "", maxLength = 400),
+                    ToolParam("calendar_id", "integer", required = false, minInt = 1, maxInt = 999999),
+                    ToolParam("reminder_minutes", "integer", required = false, minInt = 0, maxInt = 10080, defaultValue = 15),
+                    ToolParam("rrule", "string", required = false, defaultValue = "", maxLength = 160),
+                    ToolParam("all_day", "boolean", required = false, defaultValue = false),
+                    ToolParam("attendees", "string", required = false, defaultValue = "", maxLength = 400)
                 ),
-                keywordsDe = listOf("termin", "kalender", "meeting", "buchen", "planen", "eintrag"),
-                keywordsEn = listOf("event", "calendar", "appointment", "meeting", "book", "schedule"),
+                keywordsDe = listOf("termin", "kalender", "google", "meeting", "buchen", "planen", "eintrag", "wiederholend", "ganztägig", "erinnerung"),
+                keywordsEn = listOf("event", "calendar", "google", "appointment", "meeting", "book", "schedule", "recurring", "allday", "reminder"),
                 handler = { args, lang ->
                     val (ok, item, msg) = repos.calendar.create(
                         args["title"].toString(),
@@ -373,10 +412,81 @@ object BuiltInTools {
                     )
                     var finalMsg = msg
                     if (ok && item != null && syncAndroidCalendarProvider()) {
-                        val (aOk, aMsg) = android.writeAndroidCalendarEvent(item.title, item.startIso, item.endIso, item.location, item.description)
-                        if (aOk) finalMsg += " | $aMsg"
+                        val calId = (args["calendar_id"] as? Number)?.toLong()
+                        val rem = (args["reminder_minutes"] as? Number)?.toInt() ?: 15
+                        val rrule = (args["rrule"] as? String).orEmpty()
+                        val allDay = (args["all_day"] as? Boolean) ?: false
+                        val attendees = (args["attendees"] as? String).orEmpty()
+                        val (aOk, aMsg) = android.writeAndroidCalendarEvent(
+                            title = item.title,
+                            startIso = item.startIso,
+                            endIso = item.endIso,
+                            location = item.location,
+                            description = item.description,
+                            calendarId = calId,
+                            savedDefaultId = defaultCalendarIdProvider(),
+                            reminderMinutes = rem,
+                            rrule = rrule,
+                            allDay = allDay,
+                            attendeesCsv = attendees
+                        )
+                        if (aOk) finalMsg += " | $aMsg" else finalMsg += " | Sync-Warnung: $aMsg"
                     }
                     ToolResult(ok, finalMsg)
+                }
+            )
+        )
+
+        registry.register(
+            ToolSpec(
+                name = "update_calendar_event",
+                category = "calendar",
+                permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.LOCAL_DATA,
+                descriptionDe = "Aktualisiert/verschiebt einen Termin (android-<id> für Google/Android-Kalender).",
+                descriptionEn = "Updates/reschedules a calendar event (android-<id> for Google/Android Calendar).",
+                params = listOf(
+                    ToolParam("event_ref", "string", required = true, maxLength = 100),
+                    ToolParam("title", "string", required = false, maxLength = 140),
+                    ToolParam("start_iso", "string", required = false, maxLength = 30),
+                    ToolParam("duration_min", "integer", required = false, minInt = 5, maxInt = 1440),
+                    ToolParam("location", "string", required = false, maxLength = 140),
+                    ToolParam("description", "string", required = false, maxLength = 400),
+                    ToolParam("reminder_minutes", "integer", required = false, minInt = 0, maxInt = 10080)
+                ),
+                keywordsDe = listOf("termin", "verschiebe", "verschieben", "ändern", "aktualisiere", "google", "kalender"),
+                keywordsEn = listOf("event", "reschedule", "update", "move", "calendar", "google"),
+                handler = { args, lang ->
+                    val ref = args["event_ref"].toString().trim()
+                    val androidId = if (ref.startsWith("android-", ignoreCase = true)) {
+                        ref.substringAfter('-').toLongOrNull()
+                    } else null
+                    if (androidId != null) {
+                        val (ok, msg) = android.updateAndroidCalendarEvent(
+                            eventId = androidId,
+                            newTitle = args["title"] as? String,
+                            startIso = args["start_iso"] as? String,
+                            durationMin = (args["duration_min"] as? Number)?.toInt(),
+                            location = args["location"] as? String,
+                            description = args["description"] as? String,
+                            reminderMinutes = (args["reminder_minutes"] as? Number)?.toInt()
+                        )
+                        ToolResult(ok, msg)
+                    } else {
+                        val newStart = args["start_iso"] as? String
+                        val newTitle = args["title"] as? String
+                        if (newStart.isNullOrBlank()) {
+                            ToolResult(false, if (lang == "en") "Use 'android-<id>' from search/list to edit synced Google events, or provide start_iso." else "Nutze 'android-<id>' aus Suche/Liste für Google-Termine oder gib start_iso an.")
+                        } else {
+                            val (okDel, oldItem, _) = repos.calendar.delete(ref, lang)
+                            val titleToUse = newTitle?.takeIf { it.isNotBlank() } ?: oldItem?.title ?: ref
+                            val durToUse = (args["duration_min"] as? Number)?.toInt() ?: 60
+                            val locToUse = (args["location"] as? String) ?: oldItem?.location.orEmpty()
+                            val descToUse = (args["description"] as? String) ?: oldItem?.description.orEmpty()
+                            val (okAdd, _, msgAdd) = repos.calendar.create(titleToUse, newStart, durToUse, locToUse, descToUse, lang = lang)
+                            ToolResult(okAdd, if (okDel) "Lokal verschoben: $msgAdd" else msgAdd)
+                        }
+                    }
                 }
             )
         )
@@ -386,15 +496,57 @@ object BuiltInTools {
                 name = "list_calendar_events",
                 category = "calendar",
                 permission = PermissionLevel.READ_ONLY,
-                descriptionDe = "Zeigt lokale + Android-Kalendereinträge für die nächsten days_ahead Tage.",
-                descriptionEn = "Lists local + Android calendar events for the next days_ahead days.",
-                params = listOf(ToolParam("days_ahead", "integer", minInt = 1, maxInt = 90, defaultValue = 7)),
-                keywordsDe = listOf("termin", "termine", "kalender", "heute", "morgen", "woche"),
-                keywordsEn = listOf("event", "events", "calendar", "today", "tomorrow", "week"),
+                descriptionDe = "Zeigt lokale + Google/Android-Kalendereinträge (inkl. wiederkehrender Termine).",
+                descriptionEn = "Lists local + Google/Android calendar events (incl. recurring instances).",
+                params = listOf(
+                    ToolParam("days_ahead", "integer", minInt = 1, maxInt = 365, defaultValue = 7),
+                    ToolParam("days_back", "integer", required = false, minInt = 0, maxInt = 365, defaultValue = 0),
+                    ToolParam("calendar_id", "integer", required = false, minInt = 1, maxInt = 999999)
+                ),
+                keywordsDe = listOf("termin", "termine", "kalender", "google", "heute", "morgen", "woche"),
+                keywordsEn = listOf("event", "events", "calendar", "google", "today", "tomorrow", "week"),
                 handler = { args, lang ->
-                    val events = combinedEventsProvider((args["days_ahead"] as? Int) ?: 7)
+                    val ahead = (args["days_ahead"] as? Int) ?: 7
+                    val back = (args["days_back"] as? Number)?.toInt() ?: 0
+                    val calFilter = (args["calendar_id"] as? Number)?.toLong()
+                    val events = if (back > 0 || calFilter != null) {
+                        val synced = if (syncAndroidCalendarProvider()) android.readAndroidCalendarEvents(ahead, back, calFilter) else emptyList()
+                        val local = if (calFilter == null) repos.calendar.listUpcoming(ahead).map { it.toSimple() } else emptyList()
+                        de.androaiagent.app.core.agent.CalendarHelpers.deduplicateEvents(local, synced)
+                    } else {
+                        combinedEventsProvider(ahead)
+                    }
                     if (events.isEmpty()) ToolResult(true, I18n.t(lang, "event_none"))
-                    else ToolResult(true, events.joinToString("\n") { "- [${it.source}] ${it.startIso}–${it.endIso.takeLast(5)} · ${it.title}" })
+                    else ToolResult(true, events.joinToString("\n") { "- [${it.source}|${it.id}] ${it.startIso}–${it.endIso.takeLast(5)} · ${it.title}${if (it.location.isNotBlank()) " @ ${it.location}" else ""}" })
+                }
+            )
+        )
+
+        registry.register(
+            ToolSpec(
+                name = "search_calendar_events",
+                category = "calendar",
+                permission = PermissionLevel.READ_ONLY,
+                descriptionDe = "Sucht Termine nach Titel/Ort/Beschreibung in Google/Android & lokalen Kalendern.",
+                descriptionEn = "Searches events by title/location/description across Google/Android & local calendars.",
+                params = listOf(
+                    ToolParam("query", "string", required = true, maxLength = 120),
+                    ToolParam("days_back", "integer", required = false, minInt = 0, maxInt = 365, defaultValue = 90),
+                    ToolParam("days_ahead", "integer", required = false, minInt = 1, maxInt = 365, defaultValue = 180)
+                ),
+                keywordsDe = listOf("suche", "termin", "finde", "wann", "google", "kalender"),
+                keywordsEn = listOf("search", "find", "event", "when", "google", "calendar"),
+                handler = { args, lang ->
+                    val q = args["query"].toString().trim()
+                    val back = (args["days_back"] as? Number)?.toInt() ?: 90
+                    val ahead = (args["days_ahead"] as? Number)?.toInt() ?: 180
+                    val syncedHits = if (syncAndroidCalendarProvider()) android.searchAndroidCalendarEvents(q, back, ahead) else emptyList()
+                    val localHits = repos.calendar.listUpcoming(ahead).map { it.toSimple() }.filter {
+                        q.lowercase() in it.title.lowercase() || q.lowercase() in it.location.lowercase() || q.lowercase() in it.description.lowercase()
+                    }
+                    val merged = de.androaiagent.app.core.agent.CalendarHelpers.deduplicateEvents(localHits, syncedHits)
+                    if (merged.isEmpty()) ToolResult(true, if (lang == "en") "No calendar events matching '$q'." else "Kein Termin passend zu '$q' gefunden.")
+                    else ToolResult(true, merged.take(30).joinToString("\n") { "- [${it.source}|${it.id}] ${it.startIso}–${it.endIso.takeLast(5)} · ${it.title}${if (it.location.isNotBlank()) " @ ${it.location}" else ""}" })
                 }
             )
         )
@@ -427,15 +579,23 @@ object BuiltInTools {
                 category = "calendar",
                 permission = PermissionLevel.CONFIRM_REQUIRED,
                 actionTier = ActionTier.SENSITIVE_EXTERNAL,
-                descriptionDe = "Löscht einen lokalen Termin per ID oder Titel.",
-                descriptionEn = "Deletes a local event by ID or title.",
+                descriptionDe = "Löscht einen lokalen oder synchronisierten Google/Android-Termin ('android-<id>').",
+                descriptionEn = "Deletes a local or synced Google/Android calendar event ('android-<id>').",
                 params = listOf(ToolParam("event_ref", "string", required = true, maxLength = 140)),
                 keywordsDe = listOf("termin", "lösche", "absagen", "entferne"),
                 keywordsEn = listOf("event", "delete", "remove", "cancel"),
                 sensitive = true,
                 handler = { args, lang ->
-                    val (ok, _, msg) = repos.calendar.delete(args["event_ref"].toString(), lang)
-                    ToolResult(ok, msg)
+                    val ref = args["event_ref"].toString().trim()
+                    if (ref.startsWith("android-", ignoreCase = true)) {
+                        val id = ref.substringAfter('-').toLongOrNull()
+                            ?: return@ToolSpec ToolResult(false, "Ungültige Android-Termin-ID: $ref")
+                        val (ok, msg) = android.deleteAndroidCalendarEvent(id)
+                        ToolResult(ok, msg)
+                    } else {
+                        val (ok, _, msg) = repos.calendar.delete(ref, lang)
+                        ToolResult(ok, msg)
+                    }
                 }
             )
         )
@@ -875,6 +1035,37 @@ object BuiltInTools {
                         if (ok) "Native Clock timer started (${I18n.formatDuration(dur)}, skip_ui=$skipUi)."
                         else "No Clock app handled intent."
                     )
+                }
+            )
+        )
+
+        registry.register(
+            ToolSpec(
+                name = "open_google_service",
+                category = "android",
+                permission = PermissionLevel.CONFIRM_REQUIRED,
+                actionTier = ActionTier.DEVICE_SYSTEM,
+                descriptionDe = "Öffnet Google-Dienste (calendar, maps, maps_navigate, tasks, keep, gmail, drive) inkl. Ziel/Query.",
+                descriptionEn = "Opens Google apps (calendar, maps, maps_navigate, tasks, keep, gmail, drive) with optional query/destination.",
+                params = listOf(
+                    ToolParam(
+                        "service", "string", required = true,
+                        enumValues = listOf("calendar", "maps", "maps_navigate", "tasks", "keep", "gmail", "drive")
+                    ),
+                    ToolParam("query", "string", required = false, defaultValue = "", maxLength = 200)
+                ),
+                keywordsDe = listOf("google", "maps", "navigation", "navigiere", "route", "keep", "tasks", "gmail", "drive", "kalender"),
+                keywordsEn = listOf("google", "maps", "navigate", "navigation", "route", "keep", "tasks", "gmail", "drive", "calendar"),
+                handler = { args, _ ->
+                    val dc = deviceControl
+                    if (dc == null) ToolResult(false, "Google-App-Adapter nicht initialisiert.")
+                    else {
+                        val (ok, msg) = dc.openGoogleService(
+                            service = (args["service"] as? String).orEmpty(),
+                            query = (args["query"] as? String).orEmpty()
+                        )
+                        ToolResult(ok, msg)
+                    }
                 }
             )
         )

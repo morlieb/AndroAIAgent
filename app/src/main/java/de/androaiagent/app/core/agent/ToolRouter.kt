@@ -86,8 +86,17 @@ class ToolRouter(
         if (listOf("abgleich", "reconcile", "vergleiche", "konflikt", "conflict", "tagesplan", "wochenplan", "aufgabe", "todo", "todos").any { it in lowered }) {
             bump("todos", 4.5)
         }
-        if (listOf("termin", "meeting", "kalender", "calendar", "freier slot", "freie zeit", "ics", "woche").any { it in lowered }) {
-            bump("calendar", 4.0)
+        if (listOf("termin", "meeting", "kalender", "calendar", "google kalender", "freier slot", "freie zeit", "ics", "woche", "verschieben", "erinnerung", "wiederholend").any { it in lowered }) {
+            bump("calendar", 4.2)
+        }
+        if (listOf("google maps", "navigier", "navigation", "route", "google keep", "google tasks", "google drive", "gmail").any { it in lowered }) {
+            bump("android", 4.4)
+        }
+        if (listOf("youtube", "yt music", "spotify", "musik", "song", "lied", "podcast", "playlist", "video", "pause", "weiter", "nächster", "vorheriger", "läuft gerade", "now playing", "abspielen", "play ", "vorspulen").any { it in lowered }) {
+            bump("media", 4.5)
+        }
+        if (listOf("foto", "fotos", "bild", "bilder", "galerie", "gallery", "screenshot", "exif", "duplikat", "unscharf", "katalog", "album", "papierkorb", "trash", "sortier").any { it in lowered }) {
+            bump("gallery", 4.5)
         }
         if (listOf("benachrichtigung", "notification", "nachrichten", "eingehend", "verpasst", "whatsapp", "mails").any { it in lowered }) {
             bump("notifications", 4.5)
@@ -95,7 +104,7 @@ class ToolRouter(
         if (listOf("sms", "anrufen", "anruf", "kontakt", "telefonnummer", "email", "e-mail", "mail", "call ").any { it in lowered }) {
             bump("comms", 4.0)
         }
-        if (listOf("lautstärke", "volume", "stumm", "mute", "taschenlampe", "flashlight", "torch", "nicht stören", "dnd", "musik", "pause", "einstellungen", "helligkeit").any { it in lowered }) {
+        if (listOf("lautstärke", "volume", "stumm", "mute", "taschenlampe", "flashlight", "torch", "nicht stören", "dnd", "einstellungen", "helligkeit").any { it in lowered }) {
             bump("device", 4.2)
         }
         if (listOf("pdf", "dokument", "rechnung", "vertrag", "obsidian", "vault", "ordner", "datei", "saf").any { it in lowered }) {
