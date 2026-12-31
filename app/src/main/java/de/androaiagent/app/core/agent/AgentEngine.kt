@@ -657,7 +657,7 @@ class AgentEngine(
             return if (useProgressive) {
                 val mountedIds = mountState.mountedIds()
                 val effMaxTools = if (mountedIds.size == 1) {
-                    maxOf(settings.maxActiveTools, 8).coerceIn(4, 10)
+                    maxOf(settings.maxActiveTools, 10).coerceIn(4, 12)
                 } else {
                     settings.maxActiveTools.coerceIn(4, 10)
                 }

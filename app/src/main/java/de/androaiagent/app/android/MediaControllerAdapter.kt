@@ -336,6 +336,37 @@ class MediaControllerAdapter(private val context: Context) {
         }
     }
 
+    fun openSpotifyJam(jamUrl: String = ""): Pair<Boolean, String> {
+        val raw = jamUrl.trim()
+        val pkg = "com.spotify.music"
+        if (raw.isNotEmpty()) {
+            val valid = raw.startsWith("https://spotify.com/", ignoreCase = true) ||
+                raw.startsWith("https://open.spotify.com/", ignoreCase = true) ||
+                raw.startsWith("https://spotify.link/", ignoreCase = true) ||
+                raw.startsWith("spotify:", ignoreCase = true)
+            if (!valid) return false to "Ungültiger Spotify Jam-Link: '$raw'"
+            val joinIntent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).apply {
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryLaunch(joinIntent)) {
+                return true to "Spotify Jam-Link in Spotify geöffnet: $raw"
+            }
+            val fallbackWeb = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (tryLaunch(fallbackWeb)) {
+                return true to "Spotify Jam-Link im Browser geöffnet: $raw"
+            }
+            return false to "Konnte Spotify Jam-Link nicht öffnen."
+        }
+        val launch = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (launch != null && tryLaunch(launch)) {
+            return true to "Spotify geöffnet. Hinweis: Spotify bietet keine öffentliche API zum Starten/Beenden eines Jams — bitte dort kurz auf das Geräte-/Jam-Symbol tippen; die Song-Warteschlange & Steuerung laufen anschließend direkt über den Agenten."
+        }
+        return false to "Spotify-App (com.spotify.music) ist nicht installiert."
+    }
+
     private fun tryLaunch(intent: Intent): Boolean = runCatching {
         context.startActivity(intent)
         true

@@ -65,7 +65,10 @@ data class AgentSettings(
     val voiceAutoSpeak: Boolean = true,
     val voiceHandsFreeLoop: Boolean = false,
     val voicePreferOffline: Boolean = true,
-    val voiceSpeechRate: Float = 1.05f
+    val voiceSpeechRate: Float = 1.05f,
+    // v3.5 Spotify OAuth PKCE & Connect
+    val spotifyClientId: String = "",
+    val hasSpotifyAuth: Boolean = false
 ) {
     fun resolvedApprovalTier(): ApprovalTier = approvalTier ?: ApprovalTier.fromHitlMode(hitlMode)
 }
@@ -142,7 +145,9 @@ class SettingsStore(context: Context) {
             voiceAutoSpeak = prefs.getBoolean("voiceAutoSpeak", true),
             voiceHandsFreeLoop = prefs.getBoolean("voiceHandsFreeLoop", false),
             voicePreferOffline = prefs.getBoolean("voicePreferOffline", true),
-            voiceSpeechRate = prefs.getFloat("voiceSpeechRate", 1.05f).coerceIn(0.75f, 1.50f)
+            voiceSpeechRate = prefs.getFloat("voiceSpeechRate", 1.05f).coerceIn(0.75f, 1.50f),
+            spotifyClientId = prefs.getString("spotifyClientId", "") ?: "",
+            hasSpotifyAuth = (prefs.getString("spotifyTokensEncrypted", "") ?: "").isNotBlank()
         )
     }
 
@@ -196,6 +201,7 @@ class SettingsStore(context: Context) {
             .putBoolean("voiceHandsFreeLoop", settings.voiceHandsFreeLoop)
             .putBoolean("voicePreferOffline", settings.voicePreferOffline)
             .putFloat("voiceSpeechRate", settings.voiceSpeechRate.coerceIn(0.75f, 1.50f))
+            .putString("spotifyClientId", settings.spotifyClientId.trim())
             .apply()
     }
 
@@ -227,5 +233,45 @@ class SettingsStore(context: Context) {
     fun loadHfToken(): String {
         val enc = prefs.getString("hfTokenEncrypted", "") ?: ""
         return CryptoVault.decryptSecret(enc)
+    }
+
+    fun saveSpotifyTokens(tokens: de.androaiagent.app.core.spotify.SpotifyTokens) {
+        val json = org.json.JSONObject()
+            .put("accessToken", tokens.accessToken)
+            .put("refreshToken", tokens.refreshToken)
+            .put("expiresAtMs", tokens.expiresAtMs)
+            .put("scope", tokens.scope)
+            .toString()
+        prefs.edit().putString("spotifyTokensEncrypted", CryptoVault.encryptSecret(json)).apply()
+    }
+
+    fun loadSpotifyTokens(): de.androaiagent.app.core.spotify.SpotifyTokens {
+        val enc = prefs.getString("spotifyTokensEncrypted", "") ?: ""
+        val plain = CryptoVault.decryptSecret(enc)
+        if (plain.isBlank()) return de.androaiagent.app.core.spotify.SpotifyTokens("", "", 0L, "")
+        return runCatching {
+            val o = org.json.JSONObject(plain)
+            de.androaiagent.app.core.spotify.SpotifyTokens(
+                accessToken = o.optString("accessToken", ""),
+                refreshToken = o.optString("refreshToken", ""),
+                expiresAtMs = o.optLong("expiresAtMs", 0L),
+                scope = o.optString("scope", "")
+            )
+        }.getOrElse { de.androaiagent.app.core.spotify.SpotifyTokens("", "", 0L, "") }
+    }
+
+    fun clearSpotifyTokens() {
+        prefs.edit().remove("spotifyTokensEncrypted").remove("spotifyPkceVerifier").remove("spotifyPkceState").apply()
+    }
+
+    fun saveSpotifyPkcePending(verifier: String, state: String) {
+        prefs.edit().putString("spotifyPkceVerifier", verifier).putString("spotifyPkceState", state).apply()
+    }
+
+    fun consumeSpotifyPkcePending(): Pair<String, String> {
+        val v = prefs.getString("spotifyPkceVerifier", "") ?: ""
+        val s = prefs.getString("spotifyPkceState", "") ?: ""
+        prefs.edit().remove("spotifyPkceVerifier").remove("spotifyPkceState").apply()
+        return v to s
     }
 }

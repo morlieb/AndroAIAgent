@@ -507,6 +507,20 @@ class MainActivity : FragmentActivity() {
                                         safTreePicker.launch(null)
                                     },
                                     onRequestMediaPerm = requestMediaPermissions,
+                                    onStartSpotifyAuth = { clientId ->
+                                        val authUrl = vm.startSpotifyAuth(clientId)
+                                        if (authUrl != null) {
+                                            runCatching {
+                                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                                            }.onFailure {
+                                                android.widget.Toast.makeText(
+                                                    this@MainActivity,
+                                                    "Kein Browser für Spotify-Login gefunden.",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    },
                                     initialSection = systemSection
                                 )
                             }
@@ -530,6 +544,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.data
+            if (data != null && data.scheme == "androaiagent" && data.host == "spotify-callback") {
+                vm.handleSpotifyCallback(data)
+                return
+            }
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!text.isNullOrBlank()) {

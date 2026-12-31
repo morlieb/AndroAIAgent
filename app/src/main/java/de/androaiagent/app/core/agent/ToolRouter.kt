@@ -92,7 +92,7 @@ class ToolRouter(
         if (listOf("google maps", "navigier", "navigation", "route", "google keep", "google tasks", "google drive", "gmail").any { it in lowered }) {
             bump("android", 4.4)
         }
-        if (listOf("youtube", "yt music", "spotify", "musik", "song", "lied", "podcast", "playlist", "video", "pause", "weiter", "nächster", "vorheriger", "läuft gerade", "now playing", "abspielen", "play ", "vorspulen").any { it in lowered }) {
+        if (listOf("youtube", "yt music", "spotify", "jam", "wiedergabegerät", "lieblingssongs", "musik", "song", "lied", "podcast", "playlist", "video", "pause", "weiter", "nächster", "vorheriger", "läuft gerade", "now playing", "abspielen", "play ", "vorspulen").any { it in lowered }) {
             bump("media", 4.5)
         }
         if (listOf("foto", "fotos", "bild", "bilder", "galerie", "gallery", "screenshot", "exif", "duplikat", "unscharf", "katalog", "album", "papierkorb", "trash", "sortier").any { it in lowered }) {

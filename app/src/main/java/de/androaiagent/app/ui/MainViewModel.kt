@@ -122,7 +122,9 @@ data class UiState(
     val mediaCatalogStats: de.androaiagent.app.data.MediaCatalogStats = de.androaiagent.app.data.MediaCatalogStats(),
     val recentMediaItems: List<de.androaiagent.app.data.MediaCatalogItem> = emptyList(),
     val isScanningMedia: Boolean = false,
-    val hasMediaGalleryPerm: Boolean = false
+    val hasMediaGalleryPerm: Boolean = false,
+    // v3.5.0 Spotify Connect / OAuth PKCE status
+    val spotifyStatus: String = "Nicht verbunden"
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -1181,6 +1183,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(connectionStatus = "Fehler: ${e.message}") }
             }
         }
+    }
+
+    fun startSpotifyAuth(clientId: String): String? {
+        val cleanId = clientId.trim()
+        if (cleanId.isBlank()) {
+            toast("Bitte zuerst deine Spotify Client-ID eingeben.")
+            return null
+        }
+        val verifier = de.androaiagent.app.core.spotify.SpotifyApiClient.generateCodeVerifier()
+        val challenge = de.androaiagent.app.core.spotify.SpotifyApiClient.generateCodeChallenge(verifier)
+        val stateStr = de.androaiagent.app.core.spotify.SpotifyApiClient.generateState()
+        updateSettings { it.copy(spotifyClientId = cleanId) }
+        container.settingsStore.saveSpotifyPkcePending(verifier, stateStr)
+        _state.update { it.copy(spotifyStatus = "Warte auf Spotify-Login im Browser…") }
+        return de.androaiagent.app.core.spotify.SpotifyApiClient.buildAuthorizeUrl(cleanId, challenge, stateStr)
+    }
+
+    fun handleSpotifyCallback(uri: Uri) {
+        val err = uri.getQueryParameter("error")
+        if (!err.isNullOrBlank()) {
+            _state.update { it.copy(spotifyStatus = "Spotify OAuth abgebrochen: $err") }
+            toast("Spotify-Login abgebrochen ($err)")
+            return
+        }
+        val code = uri.getQueryParameter("code").orEmpty()
+        val returnedState = uri.getQueryParameter("state").orEmpty()
+        val (verifier, expectedState) = container.settingsStore.consumeSpotifyPkcePending()
+        if (code.isBlank() || verifier.isBlank() || (expectedState.isNotBlank() && returnedState != expectedState)) {
+            _state.update { it.copy(spotifyStatus = "Ungültiger Spotify OAuth-Callback (State/Code).") }
+            toast("Spotify-Callback ungültig — bitte erneut verbinden.")
+            return
+        }
+        val clientId = container.settingsStore.load().spotifyClientId.trim()
+        _state.update { it.copy(spotifyStatus = "Tausche Spotify-Token…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = container.spotifyClient.exchangeAuthorizationCode(clientId, code, verifier)
+            if (res.ok) {
+                val prof = container.spotifyClient.getCurrentUserProfile()
+                val devs = container.spotifyClient.getDevices()
+                val devCount = devs.data?.size ?: 0
+                val label = prof.data ?: "Verbunden"
+                _state.update {
+                    it.copy(
+                        settings = container.settingsStore.load(),
+                        spotifyStatus = "Verbunden: $label · $devCount Gerät(e)"
+                    )
+                }
+                toast("Spotify verbunden ($label)")
+            } else {
+                _state.update { it.copy(spotifyStatus = "Fehler: ${res.message}") }
+                toast(res.message)
+            }
+        }
+    }
+
+    fun testSpotifyConnection() {
+        _state.update { it.copy(spotifyStatus = "Prüfe Spotify…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val prof = container.spotifyClient.getCurrentUserProfile()
+            if (!prof.ok) {
+                _state.update { it.copy(spotifyStatus = "Fehler: ${prof.message}") }
+                return@launch
+            }
+            val devs = container.spotifyClient.getDevices()
+            val list = devs.data.orEmpty()
+            val devSummary = if (list.isEmpty()) "0 aktive Geräte"
+            else "${list.size} Gerät(e): ${list.joinToString(", ") { it.name }}"
+            _state.update {
+                it.copy(
+                    settings = container.settingsStore.load(),
+                    spotifyStatus = "OK: ${prof.data} · $devSummary"
+                )
+            }
+        }
+    }
+
+    fun disconnectSpotify() {
+        container.settingsStore.clearSpotifyTokens()
+        _state.update {
+            it.copy(
+                settings = container.settingsStore.load(),
+                spotifyStatus = "Getrennt"
+            )
+        }
+        toast("Spotify-Verbindung getrennt")
     }
 
     fun exportEncryptedBackup(uri: Uri, passphrase: String) {

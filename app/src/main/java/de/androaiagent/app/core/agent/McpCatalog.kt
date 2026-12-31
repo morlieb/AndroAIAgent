@@ -230,7 +230,7 @@ class McpCatalog(private val registry: ToolRegistry) {
             "notifications" to Meta("Benachrichtigungen", "Notifications", "Eingehende Nachrichten lesen (untrusted)", "Read incoming notifications", CategoryRisk.SAFE_READ),
             "comms" to Meta("Kommunikation", "Communications", "Kontakte & SMS/Mail/Anruf-Entwürfe", "Contacts & SMS/email/call drafts", CategoryRisk.HIGH_RISK),
             "device" to Meta("Gerätesteuerung", "Device Control", "DND, Lautstärke, Taschenlampe, Settings", "DND, volume, flashlight/torch, settings", CategoryRisk.HIGH_RISK),
-            "media" to Meta("Medien & Streaming", "Media & Streaming", "Now Playing, Seek, YouTube, Spotify, Wiedergabe", "Now playing, seek, YouTube, Spotify, playback", CategoryRisk.NORMAL),
+            "media" to Meta("Medien & Spotify", "Media & Spotify", "Spotify (Playlists, Songs, Geräte, Jam), YouTube, Now Playing", "Spotify (playlists, songs, devices, Jam), YouTube, Now Playing", CategoryRisk.NORMAL),
             "gallery" to Meta("Galerie & Medien-Katalog", "Gallery & Media Catalog", "EXIF, Bildinhalt, Alben, Duplikate, 5-fach Löschschutz", "EXIF, vision catalog, albums, duplicates, 5-layer trash guard", CategoryRisk.HIGH_RISK)
         )
 

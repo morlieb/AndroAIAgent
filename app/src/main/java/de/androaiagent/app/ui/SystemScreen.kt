@@ -291,6 +291,7 @@ fun SystemTab(
     onRequestContactsPerm: () -> Unit = {},
     onPickSafFolder: () -> Unit = {},
     onRequestMediaPerm: () -> Unit = {},
+    onStartSpotifyAuth: (String) -> Unit = {},
     initialSection: Int = 0
 ) {
     var section by remember(initialSection) { mutableIntStateOf(initialSection) } // 0=Cron & Tasks, 1=14T Pro & HyperOS, 2=Sicherheit & Backup, 3=Externe API, 4=MCP & Tools
@@ -959,6 +960,69 @@ fun SystemTab(
                                     }
                                 }
                                 Text("Status: ${state.connectionStatus}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
+                            }
+                        }
+                    }
+
+                    item {
+                        val cfg = state.settings
+                        var spotifyClientIdInput by remember(cfg.spotifyClientId) { mutableStateOf(cfg.spotifyClientId) }
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(
+                                1.dp,
+                                if (cfg.hasSpotifyAuth) AmoledColors.Emerald.copy(alpha = 0.5f) else AmoledColors.Border
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Spotify Web API & Connect", style = MaterialTheme.typography.titleMedium)
+                                    StatusBadge(
+                                        if (cfg.hasSpotifyAuth) "VERBUNDEN" else "OFFEN",
+                                        if (cfg.hasSpotifyAuth) AmoledColors.Emerald else AmoledColors.Amber
+                                    )
+                                }
+                                Text(
+                                    "Playlists, Lieblingssongs, Top-Tracks, Wiedergabegeräte (Connect), Warteschlange & Jam-Queue. In deinem Spotify Developer Dashboard als Redirect URI exakt eintragen: androaiagent://spotify-callback",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                OutlinedTextField(
+                                    value = spotifyClientIdInput,
+                                    onValueChange = { spotifyClientIdInput = it },
+                                    label = { Text("Spotify Client ID (PKCE, kein Secret nötig)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onStartSpotifyAuth(spotifyClientIdInput) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(if (cfg.hasSpotifyAuth) "Neu verbinden" else "Mit Spotify verbinden")
+                                    }
+                                    if (cfg.hasSpotifyAuth) {
+                                        OutlinedButton(
+                                            onClick = { vm.testSpotifyConnection() },
+                                            shape = RoundedCornerShape(14.dp)
+                                        ) { Text("Testen") }
+                                    }
+                                }
+                                if (cfg.hasSpotifyAuth) {
+                                    TextButton(onClick = { vm.disconnectSpotify() }) {
+                                        Text("Spotify trennen", color = AmoledColors.Crimson)
+                                    }
+                                }
+                                Text("Spotify: ${state.spotifyStatus}", style = MaterialTheme.typography.bodySmall, color = AmoledColors.Cyan)
                             }
                         }
                     }

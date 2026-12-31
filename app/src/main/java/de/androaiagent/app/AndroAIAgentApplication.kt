@@ -63,6 +63,13 @@ class AppContainer(val app: Application) {
     )
     val modelDownloader = ModelDownloadManager(app, workspaceRoot)
 
+    val spotifyClient = de.androaiagent.app.core.spotify.SpotifyApiClient(
+        clientIdProvider = { settingsStore.load().spotifyClientId },
+        tokensProvider = { settingsStore.loadSpotifyTokens() },
+        tokensSaver = { tokens -> settingsStore.saveSpotifyTokens(tokens) },
+        offlineOnlyProvider = { settingsStore.load().offlineOnly }
+    )
+
     private val externalOpenAiClient = OpenAiCompatClient(
         baseUrlProvider = { settingsStore.load().baseUrl },
         apiKeyProvider = { settingsStore.loadApiKey() },
@@ -106,6 +113,7 @@ class AppContainer(val app: Application) {
         MediaTools.registerAll(
             registry = registry,
             media = mediaController,
+            spotify = spotifyClient,
             deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
         )
 
