@@ -39,7 +39,9 @@ data class ToolSpec(
     val neverAutoApprove: Boolean = false,
     val requiresDoubleConfirmation: Boolean = false,
     val requireBiometric: Boolean = false,
-    val isMediaDestructive: Boolean = false
+    val isMediaDestructive: Boolean = false,
+    /** True for tools whose result reflects mutable external state (screen, sensors) and may legitimately be re-polled after every action. */
+    val isStateObservation: Boolean = false
 ) {
     fun effectiveActionTier(): ActionTier = actionTier ?: when {
         permission == PermissionLevel.READ_ONLY -> ActionTier.READ_ONLY

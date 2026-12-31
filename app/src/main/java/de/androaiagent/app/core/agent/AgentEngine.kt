@@ -717,6 +717,8 @@ class AgentEngine(
         }
 
         var emptyMcpOpenCount = 0
+        var lastActionName: String? = null
+        var consecutiveObservations = 0
         val failedSigCounts = mutableMapOf<String, Int>()
         val readOnlySucceededSigs = mutableSetOf<String>()
         var compactedCount = 0
@@ -751,8 +753,22 @@ class AgentEngine(
         suspend fun executeBatchCall(call: ParsedAction, step: Int): AgentResponse? {
             val sig = canonicalSignature(call.action, call.args)
             val failCount = failedSigCounts[sig] ?: 0
-            if (sig in seenCallsInit || failCount >= 2) {
-                val guardMsg = I18n.t(lang, "loop_breaker", "tool" to call.action)
+            val batchSpec = registry.get(call.action)
+            val batchDecision = LoopGuard.decide(
+                action = call.action,
+                isStateObservation = batchSpec?.isStateObservation == true,
+                lastAction = lastActionName,
+                consecutiveObservations = consecutiveObservations,
+                seen = sig in seenCallsInit,
+                failCount = failCount
+            )
+            if (batchDecision != LoopGuard.Decision.ALLOW) {
+                val guardMsg = if (batchDecision == LoopGuard.Decision.BLOCK_CONSECUTIVE_OBSERVATION) {
+                    if (lang == "en") "Screen state unchanged since the last look — act on what you saw."
+                    else "Bildschirm unverändert seit dem letzten Blick — handle das Gesehene."
+                } else {
+                    I18n.t(lang, "loop_breaker", "tool" to call.action)
+                }
                 emit(trace, "loop_breaker", guardMsg)
                 working.add("assistant" to JSONObject().put("action", call.action).toString())
                 working.add("user" to "[OBSERVATION]\n$guardMsg")
@@ -769,16 +785,24 @@ class AgentEngine(
             }
             if (execOk && res.ok) {
                 failedSigCounts.remove(sig)
-                seenCallsInit.add(sig)
                 val spec = registry.get(call.action)
-                if (spec?.permission == de.androaiagent.app.core.security.PermissionLevel.READ_ONLY) {
-                    readOnlySucceededSigs.add(sig)
-                } else if (spec != null) {
-                    seenCallsInit.removeAll(readOnlySucceededSigs)
-                    readOnlySucceededSigs.clear()
+                if (spec?.isStateObservation == true) {
+                    lastActionName = call.action
+                    consecutiveObservations++
+                } else {
+                    seenCallsInit.add(sig)
+                    lastActionName = call.action
+                    consecutiveObservations = 0
+                    if (spec?.permission == de.androaiagent.app.core.security.PermissionLevel.READ_ONLY) {
+                        readOnlySucceededSigs.add(sig)
+                    } else if (spec != null) {
+                        seenCallsInit.removeAll(readOnlySucceededSigs)
+                        readOnlySucceededSigs.clear()
+                    }
                 }
             } else if (code != "USER_REJECTED") {
                 failedSigCounts[sig] = failCount + 1
+                if (batchSpec?.isStateObservation != true) consecutiveObservations = 0
             }
             if (res.tainted) tainted = true
             val truncObs = truncate(res.summary, DeviceProfiles.XIAOMI_14T_PRO.maxToolOutputChars)
@@ -1106,12 +1130,26 @@ class AgentEngine(
 
             val sig = canonicalSignature(parsed.action, parsed.args)
             val failCount = failedSigCounts[sig] ?: 0
-            if (sig in seenCallsInit || failCount >= 2) {
+            val guardSpec = registry.get(parsed.action)
+            val guardDecision = LoopGuard.decide(
+                action = parsed.action,
+                isStateObservation = guardSpec?.isStateObservation == true,
+                lastAction = lastActionName,
+                consecutiveObservations = consecutiveObservations,
+                seen = sig in seenCallsInit,
+                failCount = failCount
+            )
+            if (guardDecision != LoopGuard.Decision.ALLOW) {
                 val baseGuard = I18n.t(lang, "loop_breaker", "tool" to parsed.action)
-                val guardMsg = if (failCount >= 2) {
-                    if (lang == "en") "$baseGuard (failed twice with identical params — change parameters or choose another action)."
-                    else "$baseGuard (2× mit identischen Parametern fehlgeschlagen — ändere Parameter oder wähle eine andere Aktion)."
-                } else baseGuard
+                val guardMsg = when (guardDecision) {
+                    LoopGuard.Decision.BLOCK_FAILED ->
+                        if (lang == "en") "$baseGuard (failed twice with identical params — change parameters or choose another action)."
+                        else "$baseGuard (2× mit identischen Parametern fehlgeschlagen — ändere Parameter oder wähle eine andere Aktion)."
+                    LoopGuard.Decision.BLOCK_CONSECUTIVE_OBSERVATION ->
+                        if (lang == "en") "Screen state unchanged since the last look — act on what you saw, or change something first."
+                        else "Bildschirm unverändert seit dem letzten Blick — handle das Gesehene oder ändere erst etwas."
+                    else -> baseGuard
+                }
                 emit(trace, "loop_breaker", guardMsg)
                 hooks.logAudit(sessionId, userPrompt, lastModel, parsed.action, parsed.args.toString(), "LOOP_BREAKER_BLOCKED", false, guardMsg, null)
                 working.add("assistant" to JSONObject().put("action", parsed.action).toString())
@@ -1130,17 +1168,27 @@ class AgentEngine(
             }
             if (execOk && res.ok) {
                 failedSigCounts.remove(sig)
-                seenCallsInit.add(sig)
                 val spec = registry.get(parsed.action)
-                if (spec?.permission == de.androaiagent.app.core.security.PermissionLevel.READ_ONLY) {
-                    readOnlySucceededSigs.add(sig)
-                } else if (spec != null) {
-                    // A state-changing write succeeded: allow fresh read-only checks afterward
-                    seenCallsInit.removeAll(readOnlySucceededSigs)
-                    readOnlySucceededSigs.clear()
+                if (spec?.isStateObservation == true) {
+                    // Observations reflect mutable state: never mark them as "already
+                    // called" — re-looking after an action is legitimate.
+                    lastActionName = parsed.action
+                    consecutiveObservations++
+                } else {
+                    seenCallsInit.add(sig)
+                    lastActionName = parsed.action
+                    consecutiveObservations = 0
+                    if (spec?.permission == de.androaiagent.app.core.security.PermissionLevel.READ_ONLY) {
+                        readOnlySucceededSigs.add(sig)
+                    } else if (spec != null) {
+                        // A state-changing write succeeded: allow fresh read-only checks afterward
+                        seenCallsInit.removeAll(readOnlySucceededSigs)
+                        readOnlySucceededSigs.clear()
+                    }
                 }
             } else if (code != "USER_REJECTED") {
                 failedSigCounts[sig] = failCount + 1
+                if (guardSpec?.isStateObservation != true) consecutiveObservations = 0
             }
             if (res.tainted) tainted = true
 

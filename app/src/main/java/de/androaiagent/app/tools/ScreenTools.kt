@@ -53,6 +53,7 @@ object ScreenTools {
         registry.register(ToolSpec(
             name = "screen_see", category = "screen",
             permission = PermissionLevel.READ_ONLY, actionTier = ActionTier.READ_ONLY,
+            isStateObservation = true,
             descriptionDe = "Liest die aktuelle Bildschirm-Oberfläche (UI-Baum: App, Buttons, Texte, Positionen).",
             descriptionEn = "Reads the current screen UI tree (app, buttons, texts, positions).",
             params = emptyList(),
@@ -72,6 +73,7 @@ object ScreenTools {
         registry.register(ToolSpec(
             name = "screen_screenshot", category = "screen",
             permission = PermissionLevel.READ_ONLY, actionTier = ActionTier.READ_ONLY,
+            isStateObservation = true,
             descriptionDe = "Macht einen Screenshot. Mit externem Vision-Modell wird er beschrieben; lokal nur Metadaten.",
             descriptionEn = "Takes a screenshot. With an external vision model it is described; locally only metadata.",
             params = emptyList(),
