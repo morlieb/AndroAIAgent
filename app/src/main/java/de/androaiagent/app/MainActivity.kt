@@ -110,7 +110,12 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // SAF local GGUF model picker
+            // Image picker for sending images to the agent
+            val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+                if (uri != null) {
+                    vm.attachImage(uri, resolveDisplayName(uri) ?: "Bild")
+                }
+            }
             val ggufPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
                 if (uri != null) {
                     val name = resolveDisplayName(uri) ?: "imported_model.gguf"
@@ -471,6 +476,7 @@ class MainActivity : FragmentActivity() {
                                             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         }
                                     },
+                                    onAttachImage = { imagePicker.launch(arrayOf("image/*")) },
                                     onOpenModels = { selectedTab = 3 },
                                     onOpenDrawer = { scope.launch { drawerState.open() } },
                                     controlsExpanded = chatControlsExpanded,
@@ -579,6 +585,12 @@ class MainActivity : FragmentActivity() {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!text.isNullOrBlank()) {
                 vm.receiveSharedText(text)
+            }
+        }
+        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (uri != null) {
+                vm.attachImage(uri, resolveDisplayName(uri) ?: "Bild")
             }
         }
     }

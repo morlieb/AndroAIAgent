@@ -50,6 +50,14 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 
+data class PendingImageAttachment(
+    val name: String,
+    val base64Jpeg: String,
+    val width: Int,
+    val height: Int,
+    val byteSize: Int
+)
+
 data class UiState(
     val settings: AgentSettings = AgentSettings(),
     val messages: List<ChatMessageItem> = emptyList(),
@@ -58,6 +66,7 @@ data class UiState(
     val streamingText: String = "",
     val pendingApproval: ApprovalRequest? = null,
     val pendingSharedContext: String? = null,
+    val pendingImage: PendingImageAttachment? = null,
     val timers: List<TimerItem> = emptyList(),
     val notes: List<NoteItem> = emptyList(),
     val todos: List<TodoItem> = emptyList(),
@@ -649,15 +658,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(pendingSharedContext = null) }
     }
 
+    fun attachImage(uri: Uri, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                } ?: error("Bild konnte nicht gelesen werden")
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) error("Ungültiges Bild")
+                val scale = maxOf(opts.outWidth / 1024, opts.outHeight / 1024, 1)
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = scale }
+                val bitmap = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts)
+                } ?: error("Bild konnte nicht dekodiert werden")
+                val out = java.io.ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+                bitmap.recycle()
+                val bytes = out.toByteArray()
+                _state.update {
+                    it.copy(
+                        pendingImage = PendingImageAttachment(
+                            name = displayName.ifBlank { "Bild" },
+                            base64Jpeg = java.util.Base64.getEncoder().encodeToString(bytes),
+                            width = opts.outWidth, height = opts.outHeight, byteSize = bytes.size
+                        )
+                    )
+                }
+                toast("Bild angehängt: $displayName (${opts.outWidth}×${opts.outHeight})")
+            }.onFailure { toast("Bild konnte nicht angehängt werden: ${it.message}") }
+        }
+    }
+
+    fun clearPendingImage() {
+        _state.update { it.copy(pendingImage = null) }
+    }
+
     fun sendMessage(text: String, fromVoice: Boolean = false) {
         val prompt = text.trim()
-        if (prompt.isEmpty() || _state.value.isBusy) return
+        val pending = _state.value.pendingImage
+        if ((prompt.isEmpty() && pending == null) || _state.value.isBusy) return
         val sessionId = _state.value.activeSessionId.ifBlank { "default" }
         val shared = _state.value.pendingSharedContext
-        _state.update { it.copy(isBusy = true, liveStatus = "…", streamingText = "", pendingSharedContext = null) }
+        _state.update { it.copy(isBusy = true, liveStatus = "…", streamingText = "", pendingSharedContext = null, pendingImage = null) }
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             val mode = _state.value.settings.engineMode
+            // Analyse angehängtes Bild vor dem Agent-Turn (Vision-Modell oder ehrliche Metadaten).
+            val imageContext = if (pending != null) {
+                runCatching {
+                    if (mode == EngineMode.EXTERNAL_OPENAI_API) {
+                        val analysisPrompt = if (prompt.isNotBlank()) {
+                            "$prompt Beschreibe das angehängte Bild präzise und antworte dann auf die Frage."
+                        } else {
+                            "Beschreibe dieses Bild präzise: Was ist zu sehen? Welche Objekte, Texte, Farben, Zahlen oder UI-Elemente sind erkennbar?"
+                        }
+                        val result = container.activeLlmClient().let { client ->
+                            if (client is de.androaiagent.app.core.network.OpenAiCompatClient) {
+                                client.analyzeImageBase64(pending.base64Jpeg, analysisPrompt, _state.value.settings.modelOverride.ifBlank { null })
+                            } else null
+                        }
+                        result?.content?.takeIf { it.isNotBlank() }?.let { "[Bildanalyse: $it]" }
+                    } else {
+                        "[Bild angehängt: ${pending.name} (${pending.width}×${pending.height}, ${pending.byteSize} Bytes). Lokale Vision nicht verfügbar — für eine Bildbeschreibung ist ein externes Vision-Modell nötig.]"
+                    }
+                }.getOrElse { "[Bild angehängt: ${pending.name} — Analyse fehlgeschlagen: ${it.message}]" }
+            } else null
+            val effectivePrompt = when {
+                imageContext != null && prompt.isNotBlank() -> "$prompt\n\n$imageContext"
+                imageContext != null -> imageContext
+                else -> prompt
+            }
             if (mode == EngineMode.EMBEDDED_NATIVE || mode == EngineMode.EXTERNAL_OPENAI_API) {
                 val msg = if (mode == EngineMode.EXTERNAL_OPENAI_API) "Cloud-Agent läuft…" else "Lokale Inferenz läuft…"
                 AgentForegroundService.startOrUpdate(app, "AndroAIAgent", msg)
@@ -665,14 +735,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var finalReply: String? = null
             try {
                 val hint = currentModelHint(_state.value.settings)
-                container.repos.chat.touchSession(sessionId, autoTitleFromPrompt = prompt, modelHint = hint)
+                container.repos.chat.touchSession(sessionId, autoTitleFromPrompt = prompt.ifBlank { "[Bild]" }, modelHint = hint)
                 container.repos.chat.append(
                     "user",
-                    if (shared != null) "$prompt\n[Shared UNTRUSTED_DATA: ${shared.take(80)}…]" else prompt,
+                    if (shared != null) "$effectivePrompt\n[Shared UNTRUSTED_DATA: ${shared.take(80)}…]" else effectivePrompt,
                     sessionId = sessionId
                 )
                 refreshAll()
-                val resp = container.agentEngine.runTurn(prompt, externalContext = shared)
+                val resp = container.agentEngine.runTurn(effectivePrompt, externalContext = shared)
                 finalReply = resp.reply
                 val traceLines = resp.trace.map { it.message }
                 container.repos.chat.append("assistant", resp.reply, traceLines, sessionId = sessionId)

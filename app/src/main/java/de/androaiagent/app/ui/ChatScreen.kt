@@ -63,7 +63,8 @@ fun ChatTab(
     onOpenDrawer: () -> Unit = {},
     controlsExpanded: Boolean = false,
     onToggleControls: () -> Unit = {},
-    onOpenMcpSettings: () -> Unit = {}
+    onOpenMcpSettings: () -> Unit = {},
+    onAttachImage: () -> Unit = {}
 ) {
     var input by remember { mutableStateOf("") }
     var showTurnConfig by remember { mutableStateOf(false) }
@@ -752,6 +753,32 @@ fun ChatTab(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
+            // Attached-image preview (agent can see & analyse it on send)
+            state.pendingImage?.let { img ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null, tint = AmoledColors.Cyan, modifier = Modifier.size(18.dp))
+                        Text(
+                            "${img.name} · ${img.width}×${img.height} · ${img.byteSize / 1024} KB",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmoledColors.TextPrimary,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = { vm.clearPendingImage() }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Bild entfernen", tint = AmoledColors.TextMuted, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -785,6 +812,17 @@ fun ChatTab(
                         Icons.Default.HeadsetMic,
                         contentDescription = "Hands-Free Sprachmodus",
                         tint = if (vs.handsFreeActive) AmoledColors.Emerald else AmoledColors.TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onAttachImage,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Image,
+                        contentDescription = "Bild an den Agenten senden",
+                        tint = if (state.pendingImage != null) AmoledColors.Cyan else AmoledColors.TextMuted,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -827,7 +865,7 @@ fun ChatTab(
                     }
                 }
                 if (!state.isBusy) {
-                    val canSend = input.isNotBlank()
+                    val canSend = input.isNotBlank() || state.pendingImage != null
                     IconButton(
                         onClick = {
                             if (canSend) {
