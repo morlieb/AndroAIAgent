@@ -30,12 +30,32 @@ class AgentAccessibilityService : AccessibilityService() {
         private const val TAG = "AgentAccessibility"
         @Volatile private var instance: AgentAccessibilityService? = null
 
-        fun isEnabled(context: Context): Boolean {
-            val enabled = Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ).orEmpty()
-            return enabled.contains(context.packageName + "/.android.AgentAccessibilityService")
+        fun isEnabled(context: Context): Boolean =
+            isServiceEnabled(
+                Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty(),
+                context.packageName
+            )
+
+        /**
+         * Parses Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES (colon-separated
+         * `package/class` entries; class may be relative `.android.X` or absolute
+         * `package.android.X`). The previous substring check used the relative
+         * form only and never matched Android's absolute form.
+         */
+        fun isServiceEnabled(enabledServices: String, packageName: String): Boolean {
+            if (enabledServices.isBlank()) return false
+            return enabledServices.split(':').any { entry ->
+                val slash = entry.lastIndexOf('/')
+                if (slash <= 0) return@any false
+                val pkg = entry.substring(0, slash)
+                val cls = entry.substring(slash + 1)
+                pkg == packageName && (cls == ".android.AgentAccessibilityService" ||
+                    cls == "$packageName.android.AgentAccessibilityService" ||
+                    cls.endsWith(".AgentAccessibilityService"))
+            }
         }
 
         fun snapshot(): ScreenSnapshot? {

@@ -1,5 +1,6 @@
 package de.androaiagent.app
 
+import de.androaiagent.app.android.AgentAccessibilityService
 import de.androaiagent.app.core.screen.ScreenNode
 import de.androaiagent.app.core.screen.ScreenSafety
 import de.androaiagent.app.core.screen.ScreenSnapshot
@@ -39,5 +40,22 @@ class ScreenSafetyTests {
     fun nodeFormattingFallsBackToClassName() {
         val node = ScreenNode(className = "android.widget.Button", x = 1, y = 2, width = 10, height = 10)
         assertTrue(ScreenSafety.formatNode(node).contains("Button"))
+    }
+
+    // --- Accessibility enable-detection (regression for the absolute-class bug) ---
+
+    @Test
+    fun serviceEnabledDetectsAbsoluteClassForm() {
+        // Android stores the absolute class name in ENABLED_ACCESSIBILITY_SERVICES.
+        val stored = "com.other/app:de.androaiagent.app.debug/de.androaiagent.app.debug.android.AgentAccessibilityService"
+        assertTrue(AgentAccessibilityService.isServiceEnabled(stored, "de.androaiagent.app.debug"))
+        // Relative form also recognised.
+        assertTrue(AgentAccessibilityService.isServiceEnabled(
+            "de.androaiagent.app.debug/.android.AgentAccessibilityService", "de.androaiagent.app.debug"))
+        // Wrong package or disabled list must not match.
+        assertFalse(AgentAccessibilityService.isServiceEnabled(
+            "de.androaiagent.app/de.androaiagent.app.android.AgentAccessibilityService", "de.androaiagent.app.debug"))
+        assertFalse(AgentAccessibilityService.isServiceEnabled("", "de.androaiagent.app.debug"))
+        assertFalse(AgentAccessibilityService.isServiceEnabled("com.other/.SomeService", "de.androaiagent.app.debug"))
     }
 }

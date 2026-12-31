@@ -58,10 +58,10 @@ object ScreenTools {
             params = emptyList(),
             keywordsDe = listOf("bildschirm", "sehen", "screen", "oberfläche", "was ist", "aktuell"),
             keywordsEn = listOf("screen", "see", "ui", "current", "what is"),
-            handler = { _, _ ->
-                serviceEnabled("de")?.let { return@ToolSpec it }
+            handler = { _, lang ->
+                serviceEnabled(lang)?.let { return@ToolSpec it }
                 val snap = AgentAccessibilityService.snapshot()
-                    ?: return@ToolSpec ToolResult(false, "Kein aktives Fenster (Service läuft?).")
+                    ?: return@ToolSpec ToolResult(false, if (lang == "en") "Accessibility enabled but service not bound yet — wait a moment and retry." else "Accessibility ist aktiviert, aber der Dienst ist noch nicht verbunden — bitte kurz warten und erneut versuchen.")
                 if (ScreenSafety.isSensitivePackage(snap.packageName)) {
                     return@ToolSpec ToolResult(false, "Sensible App im Vordergrund (${snap.packageName}) — Lesen gesperrt.")
                 }
