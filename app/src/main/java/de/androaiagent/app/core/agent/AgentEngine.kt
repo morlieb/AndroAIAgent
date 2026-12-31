@@ -247,6 +247,7 @@ class AgentEngine(
                 "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur nicht geöffnete category)$closeHintDe oder 'final_answer'.\n" +
                 "Behaupte NIEMALS, eine Aktion ausgeführt oder aktiviert zu haben, solange das Tool nicht wirklich gelaufen ist und Erfolg gemeldet hat. Nenne niemals interne Tags oder Klammer-Marker.\n" +
                 "Wenn ein Tool mit Fehler antwortet, melde den tatsächlichen Grund (z. B. fehlende Berechtigung) — behaupte NICHT, die Fähigkeit fehle, und nenne dem Nutzer das konkrete Tool/den konkreten fehlenden Schritt.\n" +
+                "Mehrere UNABHÄNGIGE Aktionen kannst du in einem Schritt als {\"action\":\"batch\",\"calls\":[{\"action\":...},...]} (max. ${SchemaProtocol.MAX_BATCH_CALLS}) ausführen — nur offene Tools, keine mcp_open, keine abhängigen Aufrufe (deren Ergebnis du erst brauchst).\n" +
                 "Bei Begrüßungen oder allgemeinen Fragen ('was kannst du?') antworte direkt per 'final_answer' anhand der Kategorien unten.\n" +
                 "$mcpIndex$memBlock"
         } else {
@@ -254,6 +255,7 @@ class AgentEngine(
                 "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (only non-open category)$closeHintEn, or 'final_answer'.\n" +
                 "NEVER claim you executed or activated anything unless the tool actually ran and reported success. Never mention internal tags or bracket markers.\n" +
                 "If a tool fails, report the actual reason (e.g. missing permission) — do NOT claim the capability does not exist, and name the concrete tool/missing step for the user.\n" +
+                "You can run several INDEPENDENT actions in one step as {\"action\":\"batch\",\"calls\":[{\"action\":...},...]} (max ${SchemaProtocol.MAX_BATCH_CALLS}) — open tools only, no mcp_open, no dependent calls (whose result you need first).\n" +
                 "For greetings or capability questions ('how can you assist?'), reply directly with 'final_answer' using the categories below.\n" +
                 "$mcpIndex$memBlock"
         }
@@ -740,6 +742,62 @@ class AgentEngine(
             return currentMax
         }
 
+        /**
+         * Executes one call of a multi-tool batch. Returns a terminal
+         * AgentResponse when the turn must stop (approval pause / user reject),
+         * or null to continue with the next call. Mirrors the single-call
+         * path: loop-breaker, policy/approval, observations, done-tracking.
+         */
+        suspend fun executeBatchCall(call: ParsedAction, step: Int): AgentResponse? {
+            val sig = canonicalSignature(call.action, call.args)
+            val failCount = failedSigCounts[sig] ?: 0
+            if (sig in seenCallsInit || failCount >= 2) {
+                val guardMsg = I18n.t(lang, "loop_breaker", "tool" to call.action)
+                emit(trace, "loop_breaker", guardMsg)
+                working.add("assistant" to JSONObject().put("action", call.action).toString())
+                working.add("user" to "[OBSERVATION]\n$guardMsg")
+                return null
+            }
+            val execId = "$taskId-$step-batch-${sig.take(8)}"
+            val (execOk, res, code) = executeWithPolicy(
+                call.action, call.args, userPrompt, lastModel, tainted, lang, trace, execId,
+                pauseOnApproval = pauseOnApproval
+            )
+            if (!execOk && code == "PAUSED_APPROVAL") {
+                hooks.saveTask(taskId, "paused_waiting_approval", step - 1, serializeState(working, seenCallsInit, tainted), lastReply = res.summary)
+                return AgentResponse(res.summary, lang, false, lastModel, step - 1, trace, paused = true, taskId = taskId)
+            }
+            if (execOk && res.ok) {
+                failedSigCounts.remove(sig)
+                seenCallsInit.add(sig)
+                val spec = registry.get(call.action)
+                if (spec?.permission == de.androaiagent.app.core.security.PermissionLevel.READ_ONLY) {
+                    readOnlySucceededSigs.add(sig)
+                } else if (spec != null) {
+                    seenCallsInit.removeAll(readOnlySucceededSigs)
+                    readOnlySucceededSigs.clear()
+                }
+            } else if (code != "USER_REJECTED") {
+                failedSigCounts[sig] = failCount + 1
+            }
+            if (res.tainted) tainted = true
+            val truncObs = truncate(res.summary, DeviceProfiles.XIAOMI_14T_PRO.maxToolOutputChars)
+            val obsText = if (res.tainted) wrapUntrusted(truncObs) else truncObs
+            working.add("assistant" to JSONObject().put("action", call.action).toString())
+            working.add("user" to "[OBSERVATION:${call.action}:ok=${res.ok}]\n$obsText")
+            if (res.ok) {
+                val doneArr = stateSummary.optJSONArray("done") ?: JSONArray()
+                doneArr.put("${call.action}:${truncObs.take(60)}")
+                stateSummary.put("done", doneArr)
+            }
+            hooks.saveTask(taskId, "running", step, serializeState(working, seenCallsInit, tainted))
+            if (!execOk && code == "USER_REJECTED") {
+                hooks.saveTask(taskId, "aborted", step, serializeState(working, seenCallsInit, tainted), lastReply = res.summary)
+                return AgentResponse(res.summary, lang, false, lastModel, step, trace, aborted = true, taskId = taskId)
+            }
+            return null
+        }
+
         try {
             var step = startStep - 1
             while (step < refreshCurrentMax()) {
@@ -908,6 +966,34 @@ class AgentEngine(
                 history.add("assistant" to reply)
                 hooks.saveTask(taskId, "completed", step, serializeState(working, seenCallsInit, tainted), lastReply = reply)
                 return AgentResponse(reply, lang, false, lastModel, step, trace, taskId = taskId)
+            }
+
+            // Multi-tool batch: several independent calls in one step.
+            if (parsed.action == "batch" && settingsProvider().multiToolEnabled) {
+                val batchCalls = SchemaProtocol.parseModelBatch(completion.content, activeNames, paramMap)
+                if (batchCalls == null || batchCalls.isEmpty()) {
+                    emit(trace, "batch", if (lang == "en") "Invalid batch — retry as single actions." else "Ungültiger Batch — bitte als Einzelaktionen wiederholen.")
+                    working.add("assistant" to JSONObject().put("action", "batch").toString())
+                    working.add("user" to "[OBSERVATION:batch:ok=false]\nBatch war ungültig. Nutze Einzelaktionen oder einen gültigen batch mit mindestens 2 offenen Tools.")
+                    continue
+                }
+                if (!SchemaProtocol.batchIsSafe(batchCalls, registry)) {
+                    // Unsafe batch (destructive/meta/duplicate/unknown): degrade to the first call only.
+                    emit(trace, "batch", if (lang == "en") "Batch unsafe — executing first call only." else "Batch unsicher — nur erster Aufruf wird ausgeführt.")
+                    val first = batchCalls.first()
+                    val stop = executeBatchCall(first, step)
+                    if (stop != null) return stop
+                    continue
+                }
+                emit(trace, "batch", if (lang == "en") "Multi-tool batch: ${batchCalls.size} calls in one step." else "Multi-Tool-Batch: ${batchCalls.size} Aufrufe in einem Schritt.")
+                for (call in batchCalls) {
+                    val stop = executeBatchCall(call, step)
+                    if (stop != null) return stop
+                }
+                stateSummary.put("step", step)
+                hooks.saveTask(taskId, "running", step, serializeState(working, seenCallsInit, tainted))
+                refreshCurrentMax()
+                continue
             }
 
             // Progressive MCP meta-actions (guarded by loop breaker!)

@@ -28,7 +28,8 @@ class JobQueueAndSchemaOneOfTests {
         )
         val rf = SchemaProtocol.buildActionResponseFormat(listOf(mcpOpen))
         val oneOf = rf.getJSONObject("json_schema").getJSONObject("schema").getJSONArray("oneOf")
-        assertEquals(2, oneOf.length())
+        // final_answer + mcp_open + batch variant
+        assertEquals(3, oneOf.length())
 
         val finalVariant = oneOf.getJSONObject(0)
         assertEquals("final_answer", finalVariant.getJSONObject("properties").getJSONObject("action").getString("const"))
@@ -39,6 +40,10 @@ class JobQueueAndSchemaOneOfTests {
         val reqList = (0 until openVariant.getJSONArray("required").length()).map { openVariant.getJSONArray("required").getString(it) }
         assertTrue("category MUST be required on mcp_open", "category" in reqList)
         assertFalse("message must NOT be present on mcp_open", openVariant.getJSONObject("properties").has("message"))
+
+        val batchVariant = oneOf.getJSONObject(2)
+        assertEquals("batch", batchVariant.getJSONObject("properties").getJSONObject("action").getString("const"))
+        assertEquals(SchemaProtocol.MAX_BATCH_CALLS, batchVariant.getJSONObject("properties").getJSONObject("calls").getInt("maxItems"))
     }
 
     @Test

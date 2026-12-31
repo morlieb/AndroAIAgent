@@ -48,6 +48,7 @@ data class AgentSettings(
     val hasHfToken: Boolean = false,
     // v2.1 Progressive MCP & Stage-1 Android Adapters
     val progressiveMcpEnabled: Boolean = true,
+    val multiToolEnabled: Boolean = true,
     val pinnedCategories: Set<String> = emptySet(),
     val disabledCategories: Set<String> = emptySet(),
     val safFolderUri: String = "",
@@ -185,6 +186,7 @@ class SettingsStore(context: Context) {
             hasApiKey = encKey.isNotBlank(),
             hasHfToken = encHf.isNotBlank(),
             progressiveMcpEnabled = prefs.getBoolean("progressiveMcpEnabled", true),
+            multiToolEnabled = prefs.getBoolean("multiToolEnabled", true),
             pinnedCategories = prefs.getStringSet("pinnedCategories", emptySet())?.toSet() ?: emptySet(),
             disabledCategories = prefs.getStringSet("disabledCategories", emptySet())?.toSet() ?: emptySet(),
             safFolderUri = prefs.getString("safFolderUri", "") ?: "",
@@ -244,6 +246,7 @@ class SettingsStore(context: Context) {
             .putBoolean("thermalPacingEnabled", settings.thermalPacingEnabled)
             .putBoolean("syncAndroidCalendar", settings.syncAndroidCalendar)
             .putBoolean("progressiveMcpEnabled", settings.progressiveMcpEnabled)
+            .putBoolean("multiToolEnabled", settings.multiToolEnabled)
             .putStringSet("pinnedCategories", settings.pinnedCategories.take(3).toSet())
             .putStringSet("disabledCategories", settings.disabledCategories)
             .putString("safFolderUri", settings.safFolderUri.trim())
@@ -289,6 +292,7 @@ class SettingsStore(context: Context) {
             put("maxSteps", s.maxSteps)
             put("maxActiveTools", s.maxActiveTools)
             put("progressiveMcpEnabled", s.progressiveMcpEnabled)
+            put("multiToolEnabled", s.multiToolEnabled)
             put("pinnedCategories", org.json.JSONArray(s.pinnedCategories.toList()))
             put("disabledCategories", org.json.JSONArray(s.disabledCategories.toList()))
             put("safFolderUri", s.safFolderUri)
@@ -320,7 +324,7 @@ class SettingsStore(context: Context) {
         str("approvalTier"); str("modelOverride"); str("spotifyClientId")
         str("nextcloudUrl"); str("nextcloudUser"); str("nextcloudBasePath")
         str("safFolderUri"); str("safFolderName")
-        bool("offlineOnly"); bool("progressiveMcpEnabled"); bool("deviceControlAllowed")
+        bool("offlineOnly"); bool("progressiveMcpEnabled"); bool("multiToolEnabled"); bool("deviceControlAllowed")
         bool("allowMediaDelete"); bool("biometricAppLock"); bool("privacyFlagSecure")
         int("decodeThreads"); int("prefillThreads"); int("nCtx"); int("maxTokens")
         int("maxSteps"); int("maxActiveTools")

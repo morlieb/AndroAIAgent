@@ -76,6 +76,30 @@ fun McpToolsSection(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (isEn) "Multi-Tool calling (up to ${de.androaiagent.app.core.agent.SchemaProtocol.MAX_BATCH_CALLS} independent calls per step)"
+                            else "Multi-Tool-Calling (bis zu ${de.androaiagent.app.core.agent.SchemaProtocol.MAX_BATCH_CALLS} unabhängige Aufrufe pro Schritt)",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            if (isEn) "Independent tools run in one step; destructive/meta calls never batched."
+                            else "Unabhängige Tools laufen in einem Schritt; destruktive/Meta-Aufrufe nie gebatcht.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmoledColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.multiToolEnabled,
+                        onCheckedChange = { on -> vm.updateSettings { it.copy(multiToolEnabled = on) } }
+                    )
+                }
+
                 val ratio = if (stats.fullSchemaTokens > 0) {
                     (stats.activeTokens.toFloat() / stats.fullSchemaTokens).coerceIn(0.02f, 1f)
                 } else 0.05f

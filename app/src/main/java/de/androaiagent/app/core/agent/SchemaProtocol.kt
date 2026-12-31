@@ -11,6 +11,28 @@ data class ParsedAction(
 )
 
 object SchemaProtocol {
+    const val MAX_BATCH_CALLS = 4
+
+    /**
+     * Safety gate for multi-tool batches. A batch is only executed as a batch
+     * when every call is a real, already-mounted tool, is independent of the
+     * others, is not destructive/never-auto-approve/double-confirmation, and
+     * does not repeat itself. Meta actions (mcp_open/close/search) and
+     * final_answer are never batched.
+     */
+    fun batchIsSafe(calls: List<ParsedAction>, registry: ToolRegistry): Boolean {
+        if (calls.isEmpty() || calls.size > MAX_BATCH_CALLS) return false
+        val seen = mutableSetOf<String>()
+        for (call in calls) {
+            if (call.action == "batch" || call.action == "final_answer") return false
+            val spec = registry.get(call.action) ?: return false
+            if (spec.category == "_meta") return false
+            if (spec.neverAutoApprove || spec.requiresDoubleConfirmation || spec.isMediaDestructive) return false
+            if (!seen.add(call.action + "|" + call.args.toSortedMap().toString())) return false
+        }
+        return true
+    }
+
     private val toolCallTagRegex = Regex("<tool_call>\\s*(.*?)(?:</tool_call>|$)", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val codeFenceRegex = Regex("```(?:json)?\\s*(.*?)\\s*```", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val trailingCommaRegex = Regex(",\\s*([}\\]])")
@@ -58,6 +80,28 @@ object SchemaProtocol {
             )
         }
 
+        // Variant: multi-tool batch (up to MAX_BATCH_CALLS independent calls in one step).
+        // Per-call validation happens in parseModelBatch; the schema stays permissive
+        // because per-tool strict variants cannot be nested in an array cleanly.
+        val batchCallProps = JSONObject()
+            .put("action", JSONObject().put("type", "string"))
+            .put("message", JSONObject().put("type", "string"))
+        variants.put(
+            JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject().apply {
+                    put("action", JSONObject().put("const", "batch"))
+                    put("message", JSONObject().put("type", "string"))
+                    put("calls", JSONObject()
+                        .put("type", "array")
+                        .put("minItems", 1)
+                        .put("maxItems", MAX_BATCH_CALLS)
+                        .put("items", JSONObject().put("type", "object").put("properties", batchCallProps).put("required", JSONArray().put("action"))))
+                })
+                .put("required", JSONArray(listOf("action", "calls")))
+                .put("additionalProperties", false)
+        )
+
         val schema = JSONObject().put("oneOf", variants)
 
         return JSONObject()
@@ -73,11 +117,17 @@ object SchemaProtocol {
 
     fun buildFallbackPromptInstructions(tools: List<ToolSpec>, lang: String): String {
         val choices = (listOf("final_answer") + tools.map { it.name }).joinToString("|")
-        return if (lang == "de") {
+        val single = if (lang == "de") {
             "FORMAT: Antworte NUR mit einem Tag:\n<tool_call>{\"action\":\"<$choices>\",\"message\":\"...\",\"param\":...}</tool_call>"
         } else {
             "FORMAT: Reply ONLY with one tag:\n<tool_call>{\"action\":\"<$choices>\",\"message\":\"...\",\"param\":...}</tool_call>"
         }
+        val batch = if (lang == "de") {
+            "Mehrere UNABHÄNGIGE Aktionen in einem Schritt: <tool_call>{\"action\":\"batch\",\"calls\":[{\"action\":\"<tool>\",...},{\"action\":\"<tool>\",...}]}</tool_call> (max. $MAX_BATCH_CALLS, nur offene Tools, keine mcp_open in Batch, keine abhängigen Aufrufe)."
+        } else {
+            "Multiple INDEPENDENT actions in one step: <tool_call>{\"action\":\"batch\",\"calls\":[{\"action\":\"<tool>\",...},{\"action\":\"<tool>\",...}]}</tool_call> (max $MAX_BATCH_CALLS, open tools only, no mcp_open in batch, no dependent calls)."
+        }
+        return "$single\n$batch"
     }
 
     private val finalAnswerActionRegex = Regex("\"action\"\\s*:\\s*\"final_answer\"")
@@ -512,5 +562,61 @@ object SchemaProtocol {
 
         val fallback = cleanedRaw.replace(Regex("</?tool_call>", RegexOption.IGNORE_CASE), "").trim()
         return ParsedAction("final_answer", emptyMap(), fallback, repaired = true)
+    }
+
+    /**
+     * Parses a `{"action":"batch","calls":[...]}` response. Returns null when
+     * the response is not a batch, has no usable calls, or contains only
+     * invalid calls. Calls with unknown actions or missing required params
+     * are dropped; the batch is rejected if fewer than 2 valid calls remain
+     * (a single call should use the plain action form).
+     */
+    fun parseModelBatch(
+        rawText: String,
+        validToolNames: Collection<String>,
+        toolParamMap: Map<String, Set<String>> = emptyMap()
+    ): List<ParsedAction>? {
+        val validSet = validToolNames.toSet()
+        val cleanedRaw = stripThinkingBlocks(rawText)
+        for (candidate in extractCandidates(cleanedRaw)) {
+            val (fixed, _) = sanitizeJsonText(candidate)
+            val obj = try { JSONObject(fixed) } catch (_: Exception) {
+                try { JSONObject(candidate) } catch (_: Exception) { continue }
+            }
+            if (obj.optString("action").trim() != "batch") continue
+            val callsArr = obj.optJSONArray("calls") ?: continue
+            val parsed = mutableListOf<ParsedAction>()
+            for (i in 0 until callsArr.length().coerceAtMost(MAX_BATCH_CALLS)) {
+                val item = callsArr.optJSONObject(i) ?: continue
+                val action = item.optString("action").trim()
+                if (action.isBlank() || action == "batch" || action == "final_answer") continue
+                if (action !in validSet) continue
+                val allowedKeys = toolParamMap[action]
+                val rawArgs = linkedMapOf<String, Any?>()
+                val nested = item.optJSONObject("args") ?: item.optJSONObject("arguments")
+                if (nested != null) {
+                    val keys = nested.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = nested.opt(k)
+                        if (v !== JSONObject.NULL) rawArgs[k] = v
+                    }
+                } else {
+                    val keys = item.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k == "action" || k == "message" || k == "text" || k == "answer") continue
+                        val v = item.opt(k)
+                        if (v !== JSONObject.NULL) rawArgs[k] = v
+                    }
+                }
+                val filtered = if (allowedKeys != null) rawArgs.filterKeys { it in allowedKeys } else rawArgs
+                if (allowedKeys != null && allowedKeys.isNotEmpty() && filtered.keys.none { it in allowedKeys }) continue
+                parsed += ParsedAction(action, filtered, item.optString("message"))
+            }
+            if (parsed.size >= 2) return parsed
+            return null
+        }
+        return null
     }
 }
