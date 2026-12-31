@@ -38,6 +38,7 @@ import de.androaiagent.app.tools.ConnectivityTools
 import de.androaiagent.app.tools.MediaGalleryTools
 import de.androaiagent.app.tools.MeshtasticTools
 import de.androaiagent.app.tools.NextcloudTools
+import de.androaiagent.app.tools.ScreenTools
 import de.androaiagent.app.tools.MediaTools
 import de.androaiagent.app.tools.StageOneTools
 import android.net.Uri
@@ -54,6 +55,7 @@ class AppContainer(val app: Application) {
     val mediaCatalog = MediaCatalogRepository(db)
     val androidBridge = AndroidSystemBridge(app)
     val connectivity = de.androaiagent.app.android.AndroidConnectivityAdapter(app)
+    val screenCapture = de.androaiagent.app.android.ScreenCaptureManager(app)
     val deviceControl = DeviceControlAdapter(app)
     val mediaController = MediaControllerAdapter(app)
     val mediaGalleryIndexer = MediaGalleryIndexer(app)
@@ -156,6 +158,15 @@ class AppContainer(val app: Application) {
             meshtastic = de.androaiagent.app.android.MeshtasticBleAdapter(app),
             connectivity = connectivity,
             deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
+        )
+
+        // Agent screen control (opt-in AccessibilityService + MediaProjection).
+        ScreenTools.registerAll(
+            context = app,
+            registry = registry,
+            capture = screenCapture,
+            settingsProvider = { settingsStore.load() },
+            openAiClientProvider = { externalOpenAiClient }
         )
 
         agentEngine = AgentEngine(

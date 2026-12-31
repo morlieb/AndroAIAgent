@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AndroAIAgent</string>
+    <string name="accessibility_service_description">AndroAIAgent-Bildschirmsteuerung: liest die aktuelle App-Oberfläche und führt (mit deiner Freigabe) Taps, Eingaben und Navigation aus. Sensible Apps (Banken, Passwörter) werden nie bedient.</string>
 </resources>

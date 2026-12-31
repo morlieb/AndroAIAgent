@@ -168,6 +168,17 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            // MediaProjection screen-capture consent (one-time system prompt)
+            val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                if (res.resultCode == RESULT_OK && res.data != null) {
+                    (application as AndroAIAgentApplication).container.screenCapture.start(res.resultCode, res.data!!)
+                }
+            }
+            val requestScreenCapture: () -> Unit = {
+                val intent = (application as AndroAIAgentApplication).container.screenCapture.createConsentIntent()
+                if (intent != null) screenCaptureLauncher.launch(intent)
+            }
+
             // Voice input fallback (Android SpeechRecognizer Activity Intent)
             val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                 val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
@@ -533,6 +544,7 @@ class MainActivity : FragmentActivity() {
                                             }
                                         }
                                     },
+                                    onRequestScreenCapture = requestScreenCapture,
                                     initialSection = systemSection
                                 )
                             }

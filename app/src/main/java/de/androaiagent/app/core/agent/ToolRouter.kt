@@ -116,6 +116,9 @@ class ToolRouter(
         if (listOf("meshtastic", "mesh", "antenne", "lora", "knoten").any { it in lowered }) {
             bump("meshtastic", 4.5)
         }
+        if (listOf("bildschirm", "screen", "tippe", "klicke", "screenshot", "oberfläche", "app öffnen", "starte app").any { it in lowered }) {
+            bump("screen", 4.5)
+        }
         if (listOf("gemeinsam bearbeiten", "coedit", "erarbeiten", "fassung", "versionen", "diff").any { it in lowered }) {
             bump("coedit", 4.0)
         }

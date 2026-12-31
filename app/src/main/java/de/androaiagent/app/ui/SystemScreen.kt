@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.androaiagent.app.AndroAIAgentApplication
 import de.androaiagent.app.core.agent.ApprovalRequest
 import de.androaiagent.app.core.config.EngineMode
 import de.androaiagent.app.core.models.HuggingFaceHub
@@ -292,10 +293,12 @@ fun SystemTab(
     onPickSafFolder: () -> Unit = {},
     onRequestMediaPerm: () -> Unit = {},
     onStartSpotifyAuth: (String) -> Unit = {},
+    onRequestScreenCapture: () -> Unit = {},
     initialSection: Int = 0
 ) {
     var section by remember(initialSection) { mutableIntStateOf(initialSection) } // 0=Cron & Tasks, 1=14T Pro & HyperOS, 2=Sicherheit & Backup, 3=Externe API, 4=MCP & Tools
     var showCronSheet by remember { mutableStateOf(false) }
+    val localContext = androidx.compose.ui.platform.LocalContext.current
     var backupPass by remember { mutableStateOf("") }
     var apiUrlInput by remember(state.settings.baseUrl) { mutableStateOf(state.settings.baseUrl) }
     var modelOverrideInput by remember(state.settings.modelOverride) { mutableStateOf(state.settings.modelOverride) }
@@ -442,6 +445,49 @@ fun SystemTab(
                                 OutlinedButton(onClick = { vm.openExactAlarmSettings() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                     Text("3. Exakte Alarme & Erinnerungen erlauben")
                                 }
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmoledColors.Surface),
+                            border = BorderStroke(1.dp, AmoledColors.Crimson.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Bildschirmsteuerung (opt-in)", style = MaterialTheme.typography.titleMedium)
+                                    StatusBadge(
+                                        if (state.settings.deviceControlAllowed) "ZULASSUNG AN" else "ZULASSUNG AUS",
+                                        if (state.settings.deviceControlAllowed) AmoledColors.Amber else AmoledColors.TextMuted
+                                    )
+                                }
+                                Text(
+                                    "Der Agent sieht den Bildschirm (UI-Baum) und bedient andere Apps per Tap, Eingabe und Navigation — nur mit deiner Freigabe je Aktion. Dazu: 1) Accessibility-Zugriff aktivieren, 2) Bildschirmaufnahme erlauben (einmalig). Sensible Apps (Banken, Passwörter, Authenticator) sind immer gesperrt.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.TextSecondary
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val app = localContext.applicationContext as AndroAIAgentApplication
+                                        app.container.screenCapture.openAccessibilitySettings()
+                                    },
+                                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
+                                ) { Text("1. Accessibility-Zugriff aktivieren") }
+                                OutlinedButton(
+                                    onClick = onRequestScreenCapture,
+                                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
+                                ) { Text("2. Bildschirmaufnahme erlauben") }
+                                Text(
+                                    "Tools: screen_see, screen_screenshot, screen_tap, screen_type, screen_swipe, screen_back, screen_home, screen_open_app.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmoledColors.Cyan
+                                )
                             }
                         }
                     }

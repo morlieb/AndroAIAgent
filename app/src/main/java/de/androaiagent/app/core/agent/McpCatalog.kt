@@ -235,7 +235,8 @@ class McpCatalog(private val registry: ToolRegistry) {
             "connectivity" to Meta("Verbindungen & Nähe", "Connectivity & Nearby", "Bluetooth, Wi-Fi & BLE-Geräte in der Nähe — nur über den Agenten steuerbar", "Bluetooth, Wi-Fi & nearby BLE devices — agent-controlled only", CategoryRisk.HIGH_RISK),
             "coedit" to Meta("Gemeinsam bearbeiten", "Co-Edit Documents", "Dokumente gemeinsam mit dem Agenten erstellen, ändern, Versionen & Diff", "Co-create & edit documents with the agent, versions & diff", CategoryRisk.NORMAL),
             "nextcloud" to Meta("Nextcloud-Upload", "Nextcloud Upload", "Analysierte Bilder sortiert nach Nextcloud hochladen & verifizieren", "Upload analysed images sorted to Nextcloud & verify them", CategoryRisk.HIGH_RISK),
-            "meshtastic" to Meta("Meshtastic-Mesh", "Meshtastic Mesh", "Meshtastic-Antenne per BLE auslesen: Gerät, Knoten, Pakete & Nachrichten", "Read a Meshtastic node over BLE: device, nodes, packets & messages", CategoryRisk.HIGH_RISK)
+            "meshtastic" to Meta("Meshtastic-Mesh", "Meshtastic Mesh", "Meshtastic-Antenne per BLE auslesen: Gerät, Knoten, Pakete & Nachrichten", "Read a Meshtastic node over BLE: device, nodes, packets & messages", CategoryRisk.HIGH_RISK),
+            "screen" to Meta("Bildschirmsteuerung", "Screen Control", "Bildschirm sehen (UI-Baum/Screenshot) & Apps bedienen — nur opt-in, sensible Apps gesperrt", "See the screen (UI tree/screenshot) & operate apps — opt-in only, sensitive apps blocked", CategoryRisk.HIGH_RISK)
         )
 
         fun estimateTokens(text: String): Int = ceil(text.length / CHARS_PER_TOKEN).toInt().coerceAtLeast(1)
