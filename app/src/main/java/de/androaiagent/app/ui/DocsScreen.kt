@@ -52,7 +52,12 @@ fun DocsTab(
 ) {
     var query by remember { mutableStateOf("") }
     var showAddSheet by remember { mutableStateOf(false) }
-    var subTab by remember { mutableIntStateOf(0) } // 0=Dokumente & Notizen, 1=Galerie-Katalog
+    var subTab by remember { mutableIntStateOf(0) } // 0=Dokumente & Notizen, 1=Galerie-Katalog, 2=Co-Edit
+
+    if (subTab == 2) {
+        CoEditTab(state = state, vm = vm)
+        return
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -75,6 +80,12 @@ fun DocsTab(
                         selected = subTab == 1,
                         onClick = { subTab = 1 },
                         label = { Text("Galerie-Katalog (${state.mediaCatalogStats.totalCount})", fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = subTab == 2,
+                        onClick = { subTab = 2 },
+                        label = { Text("Gemeinsam bearbeiten", fontSize = 12.sp) },
                         modifier = Modifier.weight(1f)
                     )
                 }

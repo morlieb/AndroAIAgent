@@ -423,6 +423,29 @@ class NoteRepository(
         return NoteItem(id, slug, title.trim(), tags.trim(), safeFile.canonicalPath, content.trimEnd(), now) to undoId
     }
 
+    fun updateContent(ref: String, newContent: String, lang: String): Triple<Boolean, NoteItem?, String> {
+        val existing = resolve(ref) ?: return Triple(false, null, I18n.t(lang, "note_not_found", "ref" to ref))
+        val safeFile = FileSandbox.resolveSafe(workspaceRoot, existing.filePath)
+        val prevFile = if (safeFile.exists()) safeFile.readText(Charsets.UTF_8) else existing.content
+        val trimmed = newContent.trimEnd()
+        safeFile.writeText(trimmed + "\n", Charsets.UTF_8)
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("content", trimmed)
+            put("updated_at_ms", now)
+        }
+        dbHelper.writableDatabase.update("notes", cv, "id = ?", arrayOf(existing.id))
+        syncFts(existing.id, existing.title, existing.tags, trimmed)
+        val snap = JSONObject()
+            .put("note_id", existing.id)
+            .put("file_path", safeFile.canonicalPath)
+            .put("prev_file", prevFile)
+            .put("prev_content", existing.content)
+            .put("prev_updated_ms", existing.updatedAtMs)
+        undo.record("note_append", "Änderung an '${existing.title}' zurückgesetzt", "Reverted edit on '${existing.title}'", snap)
+        return Triple(true, existing.copy(content = trimmed, updatedAtMs = now), I18n.t(lang, "note_appended_ok", "title" to existing.title))
+    }
+
     fun resolve(ref: String): NoteItem? {
         val r = ref.trim().lowercase()
         if (r.isEmpty()) return null
@@ -1443,6 +1466,7 @@ class AgentRepositories(
     val memory = MemoryRepository(db, undo)
     val chat = ChatRepository(db)
     val models = ModelRepository(db)
+    val coEditHistory = DocumentHistory(workspaceRoot)
 
     override fun getIdempotency(executionId: String): ToolResult? {
         db.readableDatabase.rawQuery("SELECT result_json FROM idempotency WHERE execution_id = ?", arrayOf(executionId)).use { c ->

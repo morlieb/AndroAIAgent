@@ -33,6 +33,8 @@ import de.androaiagent.app.data.AgentRepositories
 import de.androaiagent.app.data.JobQueueRepository
 import de.androaiagent.app.data.MediaCatalogRepository
 import de.androaiagent.app.tools.BuiltInTools
+import de.androaiagent.app.tools.CoEditTools
+import de.androaiagent.app.tools.ConnectivityTools
 import de.androaiagent.app.tools.MediaGalleryTools
 import de.androaiagent.app.tools.MediaTools
 import de.androaiagent.app.tools.StageOneTools
@@ -49,6 +51,7 @@ class AppContainer(val app: Application) {
     val jobQueue = JobQueueRepository(db)
     val mediaCatalog = MediaCatalogRepository(db)
     val androidBridge = AndroidSystemBridge(app)
+    val connectivity = de.androaiagent.app.android.AndroidConnectivityAdapter(app)
     val deviceControl = DeviceControlAdapter(app)
     val mediaController = MediaControllerAdapter(app)
     val mediaGalleryIndexer = MediaGalleryIndexer(app)
@@ -125,6 +128,16 @@ class AppContainer(val app: Application) {
             settingsProvider = { settingsStore.load() },
             trashBridgeProvider = { mediaTrashBridge }
         )
+
+        // Agent-only connectivity (Bluetooth / Wi-Fi / nearby BLE) — no manual UI switches.
+        ConnectivityTools.registerAll(
+            registry = registry,
+            connectivity = connectivity,
+            deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
+        )
+
+        // Collaborative document editing (Markdown notes + version history).
+        CoEditTools.registerAll(registry = registry, repos = repos)
 
         agentEngine = AgentEngine(
             registry = registry,

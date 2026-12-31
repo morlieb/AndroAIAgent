@@ -124,7 +124,10 @@ data class UiState(
     val isScanningMedia: Boolean = false,
     val hasMediaGalleryPerm: Boolean = false,
     // v3.5.0 Spotify Connect / OAuth PKCE status
-    val spotifyStatus: String = "Nicht verbunden"
+    val spotifyStatus: String = "Nicht verbunden",
+    // Co-Edit document version history
+    val coEditVersions: List<de.androaiagent.app.data.DocumentVersion> = emptyList(),
+    val coEditVersionsForSlug: String = ""
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -1039,6 +1042,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.repos.notes.create(title, content, tags)
             refreshAll()
         }
+    }
+
+    fun saveCoEditContent(note: NoteItem, content: String) {
+        if (content == note.content) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.repos.coEditHistory.snapshot(note.slug, note.content)
+            val (ok, _, msg) = container.repos.notes.updateContent(note.id, content, activeLang())
+            toast(msg)
+            refreshAll()
+            loadCoEditHistory(note.slug)
+        }
+    }
+
+    fun loadCoEditHistory(slug: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(coEditVersions = container.repos.coEditHistory.list(slug), coEditVersionsForSlug = slug) }
+        }
+    }
+
+    fun restoreCoEditVersion(note: NoteItem, versionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val content = container.repos.coEditHistory.read(note.slug, versionId)
+            if (content == null) { toast("Version nicht gefunden."); return@launch }
+            container.repos.coEditHistory.snapshot(note.slug, note.content)
+            val (_, _, msg) = container.repos.notes.updateContent(note.id, content, activeLang())
+            toast(msg)
+            refreshAll()
+            loadCoEditHistory(note.slug)
+        }
+    }
+
+    /** Ask the agent about the currently open document (keeps the agent in the loop while co-editing). */
+    fun askAgentAboutDoc(note: NoteItem, prompt: String) {
+        if (prompt.isBlank()) return
+        sendMessage("Dokument '${note.title}' (id: ${note.id}): $prompt")
     }
 
     fun searchDocsAndNotes(query: String) {

@@ -86,6 +86,13 @@ class MainActivity : FragmentActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
                     add(Manifest.permission.READ_CALENDAR)
                     add(Manifest.permission.WRITE_CALENDAR)
+                    // Agent-only connectivity (Bluetooth / Wi-Fi / nearby BLE)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        add(Manifest.permission.BLUETOOTH_CONNECT)
+                        add(Manifest.permission.BLUETOOTH_SCAN)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
                 }
                 permLauncher.launch(needed.toTypedArray())
             }
