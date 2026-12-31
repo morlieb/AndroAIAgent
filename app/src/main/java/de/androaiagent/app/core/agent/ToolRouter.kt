@@ -113,6 +113,9 @@ class ToolRouter(
         if (listOf("nextcloud", "webdav").any { it in lowered }) {
             bump("nextcloud", 4.5)
         }
+        if (listOf("meshtastic", "mesh", "antenne", "lora", "knoten").any { it in lowered }) {
+            bump("meshtastic", 4.5)
+        }
         if (listOf("gemeinsam bearbeiten", "coedit", "erarbeiten", "fassung", "versionen", "diff").any { it in lowered }) {
             bump("coedit", 4.0)
         }

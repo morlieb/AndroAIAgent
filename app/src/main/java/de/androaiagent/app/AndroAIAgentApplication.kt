@@ -36,6 +36,7 @@ import de.androaiagent.app.tools.BuiltInTools
 import de.androaiagent.app.tools.CoEditTools
 import de.androaiagent.app.tools.ConnectivityTools
 import de.androaiagent.app.tools.MediaGalleryTools
+import de.androaiagent.app.tools.MeshtasticTools
 import de.androaiagent.app.tools.NextcloudTools
 import de.androaiagent.app.tools.MediaTools
 import de.androaiagent.app.tools.StageOneTools
@@ -147,6 +148,14 @@ class AppContainer(val app: Application) {
             catalog = mediaCatalog,
             settingsProvider = { settingsStore.load() },
             appPasswordProvider = { settingsStore.loadNextcloudAppPassword() }
+        )
+
+        // Meshtastic BLE read/write (GATT PhoneAPI handshake).
+        MeshtasticTools.registerAll(
+            registry = registry,
+            meshtastic = de.androaiagent.app.android.MeshtasticBleAdapter(app),
+            connectivity = connectivity,
+            deviceControlAllowedProvider = { settingsStore.load().deviceControlAllowed }
         )
 
         agentEngine = AgentEngine(
