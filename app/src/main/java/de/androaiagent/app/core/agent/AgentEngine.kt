@@ -128,9 +128,16 @@ class AgentEngine(
 
     fun effectiveContextBudget(settings: AgentSettings): Int =
         if (settings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API) {
-            maxOf(settings.nCtx, 32768).coerceIn(4096, 131072)
+            maxOf(settings.nCtx, 262_144).coerceIn(4096, 1_048_576)
         } else {
             settings.nCtx.coerceIn(1024, 8192)
+        }
+
+    fun effectiveMaxOutputTokens(settings: AgentSettings): Int =
+        if (settings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API) {
+            0 // Unlimited for cloud APIs (omit max_tokens so provider/model native limit applies)
+        } else {
+            settings.maxTokens.coerceIn(64, 2048)
         }
 
     fun extendActiveTurns(delta: Int): Int {
@@ -746,7 +753,7 @@ class AgentEngine(
                 onStepProgress(step, currentMax, "Schritt $step/$currentMax")
 
                 val liveSettings = settingsProvider()
-                var effMaxTokens = liveSettings.maxTokens
+                var effMaxTokens = effectiveMaxOutputTokens(liveSettings)
                 var effCtx = effectiveContextBudget(liveSettings)
                 if (liveSettings.thermalPacingEnabled && liveSettings.engineMode == de.androaiagent.app.core.config.EngineMode.EMBEDDED_NATIVE) {
                     val advice = DeviceProfiles.evaluateThermalAndBattery(
@@ -761,9 +768,6 @@ class AgentEngine(
                         emit(trace, "thermal", I18n.t(lang, "status_thermal", "reason" to advice.reason, "ms" to advice.cooldownMs))
                         delay(advice.cooldownMs)
                     }
-                }
-                if (liveSettings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API && liveSettings.enableThinking) {
-                    effMaxTokens = maxOf(effMaxTokens, 2048)
                 }
 
                 val (compactedMsgs, didCompact) = compactIfNeeded(sysPrefix, working, effCtx, lang, trace, step = step)
@@ -889,8 +893,13 @@ class AgentEngine(
                 val baseReply = parsed.message.ifBlank { SchemaProtocol.stripThinkingBlocks(completion.content).trim() }
                 val reply = if (completion.finishReason == "length") {
                     emit(trace, "truncated", "Output hit maxTokens ($effMaxTokens).")
-                    val note = if (lang == "en") "\n\n*(Reply reached token limit $effMaxTokens — connect charger or raise maxTokens for longer answers.)*"
-                    else "\n\n*(Antwort erreichte Token-Limit $effMaxTokens — mit Ladegerät oder höherem maxTokens gibt es mehr Platz.)*"
+                    val isCloud = liveSettings.engineMode == de.androaiagent.app.core.config.EngineMode.EXTERNAL_OPENAI_API
+                    val note = when {
+                        isCloud && lang == "en" -> "\n\n*(Cloud reply reached output limit $effMaxTokens.)*"
+                        isCloud -> "\n\n*(Cloud-Antwort erreichte Ausgabe-Limit $effMaxTokens.)*"
+                        lang == "en" -> "\n\n*(Reply reached token limit $effMaxTokens — connect charger or raise maxTokens for longer answers.)*"
+                        else -> "\n\n*(Antwort erreichte Token-Limit $effMaxTokens — mit Ladegerät oder höherem maxTokens gibt es mehr Platz.)*"
+                    }
                     baseReply + note
                 } else baseReply
                 history.add("user" to userPrompt)

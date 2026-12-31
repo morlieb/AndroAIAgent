@@ -119,7 +119,6 @@ class OpenAiCompatClient(
         ): JSONObject {
             val isLocal = isLocalOrPrivateHost(url)
             val isOpenRouter = isOpenRouterHost(url)
-            val maxCap = if (isLocal) 2048 else 4096
 
             val msgArray = JSONArray()
             for ((role, content) in messages) {
@@ -130,9 +129,15 @@ class OpenAiCompatClient(
             val payload = JSONObject()
                 .put("model", modelId)
                 .put("messages", msgArray)
-                .put("max_tokens", maxTokens.coerceIn(1, maxCap))
                 .put("temperature", temperature.coerceIn(0.0, 2.0))
                 .put("stream", stream)
+
+            if (isLocal) {
+                val localMax = if (maxTokens > 0) maxTokens.coerceIn(1, 2048) else 768
+                payload.put("max_tokens", localMax)
+            } else if (maxTokens > 0) {
+                payload.put("max_tokens", maxTokens)
+            }
 
             if (isLocal) {
                 // llama.cpp / vLLM local template extension — omit on public cloud APIs

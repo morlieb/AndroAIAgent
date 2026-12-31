@@ -517,12 +517,21 @@ fun SystemTab(
                                 }
 
                                 HorizontalDivider(color = AmoledColors.Border)
-                                Text("Kontextfenster (nCtx · lokal max. 8K, Cloud bis 128K)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                Text("Kontextfenster (nCtx · lokal max. 8K, Cloud bis 1M · Output unbegrenzt)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
                                 Row(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    listOf(4096 to "4K", 8192 to "8K", 32768 to "32K", 65536 to "64K", 131072 to "128K").forEach { (valCtx, lbl) ->
+                                    listOf(
+                                        4096 to "4K",
+                                        8192 to "8K",
+                                        32768 to "32K",
+                                        65536 to "64K",
+                                        131072 to "128K",
+                                        262144 to "256K",
+                                        524288 to "512K",
+                                        1048576 to "1M"
+                                    ).forEach { (valCtx, lbl) ->
                                         FilterChip(
                                             selected = cfg.nCtx == valCtx,
                                             onClick = { vm.updateSettings { it.copy(nCtx = valCtx) } },

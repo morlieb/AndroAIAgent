@@ -286,7 +286,7 @@ class HardeningAndCoreTests {
             stream = true
         )
         assertTrue(orThink.getJSONObject("reasoning").getBoolean("enabled"))
-        assertEquals(4096, orThink.getInt("max_tokens"))
+        assertEquals(8192, orThink.getInt("max_tokens"))
 
         // Localhost payload: keeps chat_template_kwargs, omits reasoning, clamps max_tokens at 2048
         val localPayload = openAi.buildChatPayload(
@@ -425,8 +425,9 @@ class HardeningAndCoreTests {
             contextUsageCallback = { snapshots.add(it) }
         )
 
-        // Effective context budget: Cloud >= 32K, Local <= 8K
-        assertEquals(32768, engine.effectiveContextBudget(settings))
+        // Effective context budget: Cloud >= 256K (up to 1M), Local <= 8K
+        assertEquals(262_144, engine.effectiveContextBudget(settings))
+        assertEquals(1_048_576, engine.effectiveContextBudget(settings.copy(nCtx = 1_048_576)))
         assertEquals(8192, engine.effectiveContextBudget(settings.copy(engineMode = EngineMode.EMBEDDED_NATIVE, nCtx = 32768)))
 
         // extendActiveTurns & setLiveMaxSteps clamping
@@ -440,7 +441,7 @@ class HardeningAndCoreTests {
             val first = engine.runTurn("DeepSeek multi-step test")
             assertTrue(first.paused)
             assertEquals(10, first.steps)
-            assertTrue(snapshots.any { it.isExactFromApi && it.maxTokens == 32768 })
+            assertTrue(snapshots.any { it.isExactFromApi && it.maxTokens == 262_144 })
 
             val resumed = engine.resumeTask(first.taskId, extraSteps = 15)
             assertFalse(resumed.paused)

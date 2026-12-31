@@ -294,4 +294,33 @@ class FeatureSuiteV34Tests {
         assertEquals("l2", merged[1].id)
         assertEquals("android-100", merged[2].id)
     }
+
+    @Test
+    fun cloudMaxTokensIsUnlimitedWhenZero() {
+        val cloudPayload = de.androaiagent.app.core.network.OpenAiCompatClient.buildChatPayload(
+            url = "https://openrouter.ai/api/v1/chat/completions",
+            modelId = "nvidia/nemotron-3.5-super-vl",
+            messages = listOf("user" to "Hi"),
+            maxTokens = 0,
+            temperature = 0.1,
+            stop = emptyList(),
+            responseFormat = null,
+            enableThinking = true,
+            stream = true
+        )
+        assertFalse(cloudPayload.has("max_tokens"))
+
+        val localPayload = de.androaiagent.app.core.network.OpenAiCompatClient.buildChatPayload(
+            url = "http://127.0.0.1:8080/v1/chat/completions",
+            modelId = "local",
+            messages = listOf("user" to "Hi"),
+            maxTokens = 8192,
+            temperature = 0.1,
+            stop = emptyList(),
+            responseFormat = null,
+            enableThinking = false,
+            stream = true
+        )
+        assertEquals(2048, localPayload.getInt("max_tokens"))
+    }
 }
