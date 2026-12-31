@@ -17,8 +17,16 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * Hardware-backed AndroidKeyStore AES-256-GCM vault for API keys
  * plus PBKDF2-HMAC-SHA256 + AES-256-GCM encrypted backup export/import.
+ *
+ * Persistence guarantee: the key lives under a stable alias in AndroidKeyStore
+ * and survives app upgrades (same signing identity). If the key is ever
+ * invalidated (e.g. after a key-rotation event), encryptSecret deletes and
+ * regenerates it once instead of crashing — a fresh key can only encrypt new
+ * secrets, never decrypt old blobs, so decryptSecret reports "" for those.
  */
 object CryptoVault {
+    class CryptoVaultException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "androaiagent_agent_api_key_v1"
     private const val AES_GCM = "AES/GCM/NoPadding"
@@ -31,7 +39,10 @@ object CryptoVault {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val existing = ks.getKey(KEY_ALIAS, null)
         if (existing is SecretKey) return existing
+        return createKey()
+    }
 
+    private fun createKey(): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -45,18 +56,41 @@ object CryptoVault {
         return gen.generateKey()
     }
 
-    fun encryptSecret(plaintext: String): String {
-        if (plaintext.isEmpty()) return ""
-        val key = getOrCreateKeystoreKey()
+    private fun deleteKeystoreKey() {
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS)
+        }
+    }
+
+    /** True when [blob] can be decrypted with the current keystore key. */
+    fun isSecretUsable(blob: String): Boolean = blob.isNotBlank() && decryptSecret(blob).isNotBlank()
+
+    private fun encryptWithKey(plaintext: String, key: SecretKey): String {
         val cipher = Cipher.getInstance(AES_GCM)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val obj = JSONObject()
+        return JSONObject()
             .put("v", 1)
             .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             .put("ct", Base64.encodeToString(ct, Base64.NO_WRAP))
-        return obj.toString()
+            .toString()
+    }
+
+    fun encryptSecret(plaintext: String): String {
+        if (plaintext.isEmpty()) return ""
+        return try {
+            encryptWithKey(plaintext, getOrCreateKeystoreKey())
+        } catch (first: Exception) {
+            // Invalidated key: drop it, regenerate once, retry — never crash the caller.
+            deleteKeystoreKey()
+            try {
+                encryptWithKey(plaintext, createKey())
+            } catch (second: Exception) {
+                throw CryptoVaultException("Verschlüsselung fehlgeschlagen (AndroidKeyStore): ${second.message}", second)
+            }
+        }
     }
 
     fun decryptSecret(blob: String): String {

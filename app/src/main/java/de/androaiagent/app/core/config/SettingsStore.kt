@@ -78,10 +78,59 @@ data class AgentSettings(
     fun resolvedApprovalTier(): ApprovalTier = approvalTier ?: ApprovalTier.fromHitlMode(hitlMode)
 }
 
+/**
+ * Versioned, upgrade-safe settings persistence.
+ *
+ * All plain setup lives in SharedPreferences (`androaiagent_agent_settings`),
+ * all secrets (API key, HF token, Spotify tokens, Nextcloud app password,
+ * MCP tokens) are AES-256-GCM encrypted via CryptoVault (AndroidKeyStore)
+ * and stored in the same prefs. SharedPreferences + AndroidKeyStore survive
+ * app upgrades with the same signing identity — migrations only ever ADD
+ * defaults, they never delete or re-encrypt secrets.
+ */
+object SettingsSchema {
+    const val CURRENT_VERSION = 2
+    const val KEY_SCHEMA_VERSION = "settings_schema_version"
+
+    /** Keys that are encrypted secrets — migrations must never touch these. */
+    val ENCRYPTED_KEYS = setOf(
+        "apiKeyEncrypted", "hfTokenEncrypted", "spotifyTokensEncrypted",
+        "nextcloudAppPasswordEncrypted", "spotifyPkceVerifier", "spotifyPkceState"
+    )
+
+    /** Keys to initialise with defaults during a migration (never encrypted keys). */
+    fun migrationKeysToInitialize(storedVersion: Int, presentKeys: Set<String>): List<String> {
+        val out = mutableListOf<String>()
+        if (storedVersion < CURRENT_VERSION) {
+            if (KEY_SCHEMA_VERSION !in presentKeys) out += KEY_SCHEMA_VERSION
+            if ("nextcloudBasePath" !in presentKeys) out += "nextcloudBasePath"
+        }
+        return out.filter { it !in ENCRYPTED_KEYS }
+    }
+}
+
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("androaiagent_agent_settings", Context.MODE_PRIVATE)
 
+    /** Idempotent, upgrade-safe: stamps the schema version and adds missing defaults only. */
+    fun migrateIfNeeded() {
+        val stored = prefs.getInt(SettingsSchema.KEY_SCHEMA_VERSION, 0)
+        if (stored >= SettingsSchema.CURRENT_VERSION) return
+        val present = prefs.all.keys
+        val editor = prefs.edit()
+        for (key in SettingsSchema.migrationKeysToInitialize(stored, present)) {
+            when (key) {
+                SettingsSchema.KEY_SCHEMA_VERSION -> editor.putInt(key, SettingsSchema.CURRENT_VERSION)
+                "nextcloudBasePath" -> editor.putString(key, "AndroAIAgent")
+            }
+        }
+        // Stamp version even when nothing else was missing — never touch secrets.
+        editor.putInt(SettingsSchema.KEY_SCHEMA_VERSION, SettingsSchema.CURRENT_VERSION)
+        editor.commit()
+    }
+
     fun load(): AgentSettings {
+        migrateIfNeeded()
         val engineName = prefs.getString("engineMode", null)
         val legacyMock = prefs.getBoolean("mockMode", false)
         val resolvedEngine = when {
@@ -217,13 +266,84 @@ class SettingsStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Export all plain (non-secret) setup for backups. Encrypted secret blobs
+     * are intentionally excluded — they stay bound to this device's keystore
+     * and are never exported in plaintext.
+     */
+    fun exportSettingsJson(): String {
+        val s = load()
+        return org.json.JSONObject().apply {
+            put("schemaVersion", SettingsSchema.CURRENT_VERSION)
+            put("engineMode", s.engineMode.name)
+            put("baseUrl", s.baseUrl)
+            put("networkMode", s.networkMode.name)
+            put("lang", s.lang)
+            put("approvalTier", s.resolvedApprovalTier().name)
+            put("modelOverride", s.modelOverride)
+            put("offlineOnly", s.offlineOnly)
+            put("decodeThreads", s.decodeThreads)
+            put("prefillThreads", s.prefillThreads)
+            put("nCtx", s.nCtx)
+            put("maxTokens", s.maxTokens)
+            put("maxSteps", s.maxSteps)
+            put("maxActiveTools", s.maxActiveTools)
+            put("progressiveMcpEnabled", s.progressiveMcpEnabled)
+            put("pinnedCategories", org.json.JSONArray(s.pinnedCategories.toList()))
+            put("disabledCategories", org.json.JSONArray(s.disabledCategories.toList()))
+            put("safFolderUri", s.safFolderUri)
+            put("safFolderName", s.safFolderName)
+            put("deviceControlAllowed", s.deviceControlAllowed)
+            put("allowMediaDelete", s.allowMediaDelete)
+            put("biometricAppLock", s.biometricAppLock)
+            put("privacyFlagSecure", s.privacyFlagSecure)
+            put("spotifyClientId", s.spotifyClientId)
+            put("nextcloudUrl", s.nextcloudUrl)
+            put("nextcloudUser", s.nextcloudUser)
+            put("nextcloudBasePath", s.nextcloudBasePath)
+        }.toString()
+    }
+
+    /**
+     * Restore plain setup from a backup. Only keys present in [json] are
+     * overwritten; every encrypted secret blob is preserved untouched, so a
+     * restore on the same device keeps API keys / tokens working.
+     */
+    fun importSettingsJson(json: String): AgentSettings {
+        val obj = org.json.JSONObject(json)
+        if (obj.length() == 0) return load()
+        val editor = prefs.edit()
+        fun str(key: String) { if (obj.has(key)) editor.putString(key, obj.optString(key, "")) }
+        fun bool(key: String) { if (obj.has(key)) editor.putBoolean(key, obj.optBoolean(key, false)) }
+        fun int(key: String) { if (obj.has(key)) editor.putInt(key, obj.optInt(key, 0)) }
+        str("engineMode"); str("baseUrl"); str("networkMode"); str("lang")
+        str("approvalTier"); str("modelOverride"); str("spotifyClientId")
+        str("nextcloudUrl"); str("nextcloudUser"); str("nextcloudBasePath")
+        str("safFolderUri"); str("safFolderName")
+        bool("offlineOnly"); bool("progressiveMcpEnabled"); bool("deviceControlAllowed")
+        bool("allowMediaDelete"); bool("biometricAppLock"); bool("privacyFlagSecure")
+        int("decodeThreads"); int("prefillThreads"); int("nCtx"); int("maxTokens")
+        int("maxSteps"); int("maxActiveTools")
+        if (obj.has("pinnedCategories")) {
+            val arr = obj.optJSONArray("pinnedCategories")
+            editor.putStringSet("pinnedCategories", (0 until (arr?.length() ?: 0)).map { arr!!.optString(it) }.toSet())
+        }
+        if (obj.has("disabledCategories")) {
+            val arr = obj.optJSONArray("disabledCategories")
+            editor.putStringSet("disabledCategories", (0 until (arr?.length() ?: 0)).map { arr!!.optString(it) }.toSet())
+        }
+        editor.putInt(SettingsSchema.KEY_SCHEMA_VERSION, SettingsSchema.CURRENT_VERSION)
+        editor.commit()
+        return load()
+    }
+
     fun saveApiKey(rawKey: String) {
         val cleaned = rawKey.trim()
         if (cleaned.isEmpty()) {
             prefs.edit().remove("apiKeyEncrypted").apply()
         } else {
             val enc = CryptoVault.encryptSecret(cleaned)
-            prefs.edit().putString("apiKeyEncrypted", enc).apply()
+            prefs.edit().putString("apiKeyEncrypted", enc).commit()
         }
     }
 
@@ -237,7 +357,7 @@ class SettingsStore(context: Context) {
         if (cleaned.isEmpty()) {
             prefs.edit().remove("nextcloudAppPasswordEncrypted").apply()
         } else {
-            prefs.edit().putString("nextcloudAppPasswordEncrypted", CryptoVault.encryptSecret(cleaned)).apply()
+            prefs.edit().putString("nextcloudAppPasswordEncrypted", CryptoVault.encryptSecret(cleaned)).commit()
         }
         prefs.edit()
             .putString("nextcloudUrl", serverUrl.trim().trimEnd('/'))
@@ -262,7 +382,7 @@ class SettingsStore(context: Context) {
             prefs.edit().remove("hfTokenEncrypted").apply()
         } else {
             val enc = CryptoVault.encryptSecret(cleaned)
-            prefs.edit().putString("hfTokenEncrypted", enc).apply()
+            prefs.edit().putString("hfTokenEncrypted", enc).commit()
         }
     }
 
@@ -278,7 +398,7 @@ class SettingsStore(context: Context) {
             .put("expiresAtMs", tokens.expiresAtMs)
             .put("scope", tokens.scope)
             .toString()
-        prefs.edit().putString("spotifyTokensEncrypted", CryptoVault.encryptSecret(json)).apply()
+        prefs.edit().putString("spotifyTokensEncrypted", CryptoVault.encryptSecret(json)).commit()
     }
 
     fun loadSpotifyTokens(): de.androaiagent.app.core.spotify.SpotifyTokens {

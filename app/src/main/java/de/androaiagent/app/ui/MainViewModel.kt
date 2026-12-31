@@ -325,9 +325,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveHfToken(rawToken: String) {
-        container.settingsStore.saveHfToken(rawToken)
-        _state.update { it.copy(settings = container.settingsStore.load()) }
-        toast(if (rawToken.isBlank()) "HF Token entfernt" else "HF Token verschlüsselt gespeichert (AndroidKeyStore)")
+        runCatching { container.settingsStore.saveHfToken(rawToken) }
+            .onSuccess {
+                _state.update { it.copy(settings = container.settingsStore.load()) }
+                toast(if (rawToken.isBlank()) "HF Token entfernt" else "HF Token verschlüsselt gespeichert (AndroidKeyStore)")
+            }.onFailure { toast("HF Token konnte nicht gespeichert werden: ${it.message}") }
     }
 
     fun searchHf(query: String) {
@@ -1047,11 +1049,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveNextcloudCredentials(serverUrl: String, username: String, appPassword: String, basePath: String) {
-        container.settingsStore.saveNextcloudCredentials(serverUrl, username, appPassword)
-        val cfg = container.settingsStore.load().copy(nextcloudUrl = serverUrl, nextcloudUser = username, nextcloudBasePath = basePath.ifBlank { "AndroAIAgent" })
-        container.settingsStore.save(cfg)
-        toast(if (appPassword.isBlank()) "Nextcloud-Zugangsdaten gespeichert (kein App-Passwort)." else "Nextcloud konfiguriert: $serverUrl")
-        refreshAll()
+        runCatching {
+            container.settingsStore.saveNextcloudCredentials(serverUrl, username, appPassword)
+            val cfg = container.settingsStore.load().copy(nextcloudUrl = serverUrl, nextcloudUser = username, nextcloudBasePath = basePath.ifBlank { "AndroAIAgent" })
+            container.settingsStore.save(cfg)
+        }.onSuccess {
+            toast(if (appPassword.isBlank()) "Nextcloud-Zugangsdaten gespeichert (kein App-Passwort)." else "Nextcloud konfiguriert: $serverUrl")
+            refreshAll()
+        }.onFailure { toast("Nextcloud konnte nicht gespeichert werden: ${it.message}") }
     }
 
     fun testNextcloud() {
@@ -1210,9 +1215,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveApiKey(rawKey: String) {
-        container.settingsStore.saveApiKey(rawKey)
-        _state.update { it.copy(settings = container.settingsStore.load()) }
-        toast(if (rawKey.isBlank()) "API-Key entfernt" else "API-Key verschlüsselt gespeichert (AndroidKeyStore)")
+        runCatching { container.settingsStore.saveApiKey(rawKey) }
+            .onSuccess {
+                _state.update { it.copy(settings = container.settingsStore.load()) }
+                toast(if (rawKey.isBlank()) "API-Key entfernt" else "API-Key verschlüsselt gespeichert (AndroidKeyStore)")
+            }.onFailure { toast("API-Key konnte nicht gespeichert werden: ${it.message}") }
     }
 
     fun testConnection() {
@@ -1332,13 +1339,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportEncryptedBackup(uri: Uri, passphrase: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val plain = container.db.exportAllJson()
-                val enc = CryptoVault.encryptBackup(plain, passphrase)
+                val dbJson = container.db.exportAllJson()
+                // Full backup: database + plain setup (secrets stay keystore-bound, never exported).
+                val wrapper = org.json.JSONObject()
+                    .put("format", "androaiagent-full-backup")
+                    .put("version", 2)
+                    .put("exportedAtMs", System.currentTimeMillis())
+                    .put("db", org.json.JSONObject(dbJson))
+                    .put("settings", org.json.JSONObject(container.settingsStore.exportSettingsJson()))
+                val enc = CryptoVault.encryptBackup(wrapper.toString(), passphrase)
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
                     it.write(enc.toByteArray(Charsets.UTF_8))
                 } ?: error("Cannot open output stream")
             }.onSuccess {
-                toast("Verschlüsseltes Backup gespeichert (AES-256-GCM)")
+                toast("Verschlüsseltes Backup gespeichert (Daten + Einrichtung)")
             }.onFailure {
                 toast("Backup fehlgeschlagen: ${it.message}")
             }
@@ -1351,9 +1365,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val blob = getApplication<Application>().contentResolver.openInputStream(uri)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: error("Cannot read file")
                 val plain = CryptoVault.decryptBackup(blob, passphrase)
-                container.db.importAllJson(plain)
+                val root = org.json.JSONObject(plain)
+                if (root.optString("format") == "androaiagent-full-backup") {
+                    // Restore plain setup first (encrypted secrets are preserved), then the DB.
+                    root.optString("settings").takeIf { it.isNotBlank() }
+                        ?.let { container.settingsStore.importSettingsJson(it) }
+                    val dbJson = root.optJSONObject("db")?.toString() ?: error("Backup enthält keine Datenbank")
+                    container.db.importAllJson(dbJson)
+                } else {
+                    // Legacy v1 backups contain the DB JSON directly.
+                    container.db.importAllJson(plain)
+                }
             }.onSuccess { counts ->
-                toast("Wiederhergestellt: ${counts.entries.joinToString { "${it.key}=${it.value}" }}")
+                toast("Wiederhergestellt (Einrichtung + Daten)")
                 refreshAll()
             }.onFailure {
                 toast("Wiederherstellung fehlgeschlagen: ${it.message}")
