@@ -246,12 +246,14 @@ class AgentEngine(
             "Du bist ein lokaler, sicherer KI-Assistent (AndroAIAgent). Antworte auf Deutsch.\n" +
                 "Wähle genau eine Aktion: ein geöffnetes Tool, '${McpCatalog.META_OPEN}' (nur nicht geöffnete category)$closeHintDe oder 'final_answer'.\n" +
                 "Behaupte NIEMALS, eine Aktion ausgeführt oder aktiviert zu haben, solange das Tool nicht wirklich gelaufen ist und Erfolg gemeldet hat. Nenne niemals interne Tags oder Klammer-Marker.\n" +
+                "Wenn ein Tool mit Fehler antwortet, melde den tatsächlichen Grund (z. B. fehlende Berechtigung) — behaupte NICHT, die Fähigkeit fehle, und nenne dem Nutzer das konkrete Tool/den konkreten fehlenden Schritt.\n" +
                 "Bei Begrüßungen oder allgemeinen Fragen ('was kannst du?') antworte direkt per 'final_answer' anhand der Kategorien unten.\n" +
                 "$mcpIndex$memBlock"
         } else {
             "You are a concise, secure local AI assistant (AndroAIAgent). Reply in English.\n" +
                 "Choose exactly one action: an open tool, '${McpCatalog.META_OPEN}' (only non-open category)$closeHintEn, or 'final_answer'.\n" +
                 "NEVER claim you executed or activated anything unless the tool actually ran and reported success. Never mention internal tags or bracket markers.\n" +
+                "If a tool fails, report the actual reason (e.g. missing permission) — do NOT claim the capability does not exist, and name the concrete tool/missing step for the user.\n" +
                 "For greetings or capability questions ('how can you assist?'), reply directly with 'final_answer' using the categories below.\n" +
                 "$mcpIndex$memBlock"
         }

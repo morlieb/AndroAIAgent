@@ -165,7 +165,7 @@ object ConnectivityTools {
             descriptionDe = "Sucht per Bluetooth-LE-Scan nach Geräten in der Nähe (Name, Adresse, Entfernungshinweis). Verbindet nicht.",
             descriptionEn = "Discovers nearby BLE devices (name, address, distance hint). Does not connect.",
             params = listOf(ToolParam("seconds", "integer", defaultValue = 4, minInt = 2, maxInt = 10)),
-            keywordsDe = listOf("umgebung", "umgebung", "nah", "ble", "geräte in der nähe"),
+            keywordsDe = listOf("umgebung", "nähe", "nahe", "nah", "ble", "geräte", "geräte in der nähe", "in meiner nähe", "in der nähe"),
             keywordsEn = listOf("nearby", "ble", "discover", "around"),
             handler = { args, _ ->
                 val (devices, msg) = connectivity.scanNearby((args["seconds"] as? Int) ?: 4)

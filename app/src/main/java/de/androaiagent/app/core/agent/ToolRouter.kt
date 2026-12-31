@@ -107,6 +107,15 @@ class ToolRouter(
         if (listOf("lautstärke", "volume", "stumm", "mute", "taschenlampe", "flashlight", "torch", "nicht stören", "dnd", "einstellungen", "helligkeit").any { it in lowered }) {
             bump("device", 4.2)
         }
+        if (listOf("bluetooth", "wifi", "wlan", "nähe", "umgebung", "in der nähe", "nearby", "kopplung", "pairing", "gekoppelte", "wlan-netz", "netze", "netzwerke").any { it in lowered }) {
+            bump("connectivity", 4.5)
+        }
+        if (listOf("nextcloud", "webdav").any { it in lowered }) {
+            bump("nextcloud", 4.5)
+        }
+        if (listOf("gemeinsam bearbeiten", "coedit", "erarbeiten", "fassung", "versionen", "diff").any { it in lowered }) {
+            bump("coedit", 4.0)
+        }
         if (listOf("pdf", "dokument", "rechnung", "vertrag", "obsidian", "vault", "ordner", "datei", "saf").any { it in lowered }) {
             bump("documents", 3.8)
         }

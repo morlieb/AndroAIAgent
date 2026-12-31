@@ -94,7 +94,12 @@ class MainActivity : FragmentActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.NEARBY_WIFI_DEVICES)
                     add(Manifest.permission.ACCESS_FINE_LOCATION)
                 }
-                permLauncher.launch(needed.toTypedArray())
+                // Re-ask on upgrades too: only request permissions that are not granted yet.
+                val missing = needed.filter {
+                    androidx.core.content.ContextCompat.checkSelfPermission(this@MainActivity, it) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
             }
 
             // SAF document picker (PDF/TXT/MD/CSV/JSON/ICS)
