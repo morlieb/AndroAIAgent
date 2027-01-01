@@ -1525,7 +1525,7 @@ class AgentRepositories(
 
     override fun updateTaskMaxSteps(taskId: String, maxSteps: Int) {
         val cv = ContentValues().apply {
-            put("max_steps", maxSteps.coerceIn(1, 200))
+            put("max_steps", maxSteps.coerceIn(1, 500))
             put("updated_at_ms", System.currentTimeMillis())
         }
         db.writableDatabase.update("tasks", cv, "id = ?", arrayOf(taskId))

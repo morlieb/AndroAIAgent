@@ -97,7 +97,7 @@ interface AgentPersistenceHooks {
 }
 
 /**
- * Deterministic SLM/Cloud agent state machine with dynamic configurable turns (1..200)
+ * Deterministic SLM/Cloud agent state machine with dynamic configurable turns (1..500)
  * and live context window utilization reporting.
  */
 class AgentEngine(
@@ -142,7 +142,7 @@ class AgentEngine(
 
     fun extendActiveTurns(delta: Int): Int {
         val base = maxOf(activeMaxStepsCounter.get(), liveMaxStepsOverride.get(), settingsProvider().maxSteps)
-        val newMax = (base + delta).coerceIn(1, 200)
+        val newMax = (base + delta).coerceIn(1, 500)
         liveMaxStepsOverride.set(newMax)
         if (activeMaxStepsCounter.get() > 0) {
             activeMaxStepsCounter.set(newMax)
@@ -151,7 +151,7 @@ class AgentEngine(
     }
 
     fun setLiveMaxSteps(newMax: Int): Int {
-        val clamped = newMax.coerceIn(1, 200)
+        val clamped = newMax.coerceIn(1, 500)
         liveMaxStepsOverride.set(clamped)
         if (activeMaxStepsCounter.get() > 0) {
             activeMaxStepsCounter.set(maxOf(activeStepCounter.get(), clamped))
@@ -499,7 +499,7 @@ class AgentEngine(
             }
         }
 
-        val effectiveMaxSteps = (customMaxSteps ?: settings.maxSteps).coerceIn(1, 200)
+        val effectiveMaxSteps = (customMaxSteps ?: settings.maxSteps).coerceIn(1, 500)
         val task = hooks.createTask(userPrompt, lang, effectiveMaxSteps)
         val cappedHistory = history.takeLast(4).map { (r, c) ->
             r to if (r == "assistant") truncate(c, 350) else truncate(c, 220)
@@ -551,9 +551,9 @@ class AgentEngine(
             stateSummary = JSONObject().put("goal", task.goal.take(180)).put("done", JSONArray()).put("facts", JSONArray())
         }
         val effMax = when {
-            customMaxSteps != null -> customMaxSteps.coerceIn(task.step + 1, 200)
-            extraSteps > 0 -> (task.step + extraSteps).coerceIn(task.step + 1, 200)
-            else -> maxOf(task.maxSteps, task.step + settingsProvider().maxSteps).coerceIn(task.step + 1, 200)
+            customMaxSteps != null -> customMaxSteps.coerceIn(task.step + 1, 500)
+            extraSteps > 0 -> (task.step + extraSteps).coerceIn(task.step + 1, 500)
+            else -> maxOf(task.maxSteps, task.step + settingsProvider().maxSteps).coerceIn(task.step + 1, 500)
         }
         hooks.updateTaskMaxSteps(task.id, effMax)
 
@@ -722,7 +722,7 @@ class AgentEngine(
         val failedSigCounts = mutableMapOf<String, Int>()
         val readOnlySucceededSigs = mutableSetOf<String>()
         var compactedCount = 0
-        var currentMax = maxSteps.coerceIn(startStep, 200)
+        var currentMax = maxSteps.coerceIn(startStep, 500)
         liveMaxStepsOverride.set(0)
         activeMaxStepsCounter.set(currentMax)
         activeStepCounter.set(startStep)
@@ -733,7 +733,7 @@ class AgentEngine(
                 liveOverride > 0 -> liveOverride
                 !isCustomLimit -> maxOf(currentMax, settingsProvider().maxSteps)
                 else -> currentMax
-            }.coerceIn(1, 200)
+            }.coerceIn(1, 500)
             if (candidate != currentMax) {
                 if (candidate > currentMax) {
                     hooks.updateTaskMaxSteps(taskId, candidate)

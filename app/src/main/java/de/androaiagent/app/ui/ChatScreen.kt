@@ -350,7 +350,7 @@ fun ChatTab(
                         }
                     }
 
-                    // 3. Inline Turn Limit Configurator (1..200)
+                    // 3. Inline Turn Limit Configurator (1..500)
                     AnimatedVisibility(visible = showTurnConfig) {
                         Card(
                             shape = RoundedCornerShape(16.dp),
@@ -364,7 +364,7 @@ fun ChatTab(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Agent-Turns anpassen (1–200)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
+                                    Text("Agent-Turns anpassen (1–500)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.TextPrimary)
                                     StatusBadge("${state.settings.maxSteps} Turns", AmoledColors.Violet)
                                 }
                                 Row(
@@ -383,9 +383,9 @@ fun ChatTab(
                                     }
                                 }
                                 Slider(
-                                    value = state.settings.maxSteps.toFloat().coerceIn(1f, 200f),
+                                    value = state.settings.maxSteps.toFloat().coerceIn(1f, 500f),
                                     onValueChange = {
-                                        val v = it.toInt().coerceIn(1, 200)
+                                        val v = it.toInt().coerceIn(1, 500)
                                         customTurnsInput = v.toString()
                                         vm.updateSettings { s -> s.copy(maxSteps = v) }
                                     },
@@ -393,7 +393,7 @@ fun ChatTab(
                                         val v = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
                                         vm.setMaxSteps(v)
                                     },
-                                    valueRange = 1f..200f
+                                    valueRange = 1f..500f
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -411,7 +411,7 @@ fun ChatTab(
                                     Button(
                                         onClick = {
                                             val parsed = customTurnsInput.toIntOrNull() ?: state.settings.maxSteps
-                                            val clamped = parsed.coerceIn(1, 200)
+                                            val clamped = parsed.coerceIn(1, 500)
                                             customTurnsInput = clamped.toString()
                                             vm.setMaxSteps(clamped)
                                             showTurnConfig = false

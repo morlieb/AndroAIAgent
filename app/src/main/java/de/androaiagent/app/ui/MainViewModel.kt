@@ -1301,7 +1301,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMaxSteps(steps: Int) {
-        val clamped = steps.coerceIn(1, 200)
+        val clamped = steps.coerceIn(1, 500)
         updateSettings { it.copy(maxSteps = clamped) }
         val liveMax = container.agentEngine.setLiveMaxSteps(clamped)
         _state.update {

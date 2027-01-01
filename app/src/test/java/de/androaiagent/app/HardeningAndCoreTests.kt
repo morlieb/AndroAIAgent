@@ -432,7 +432,7 @@ class HardeningAndCoreTests {
 
         // extendActiveTurns & setLiveMaxSteps clamping
         assertEquals(35, engine.extendActiveTurns(25))
-        assertEquals(200, engine.extendActiveTurns(500))
+        assertEquals(500, engine.extendActiveTurns(500))
         assertEquals(12, engine.setLiveMaxSteps(12))
 
         // Run pauses at 10 turns, resumeTask(extraSteps = 15) continues and finishes at turn 14

@@ -477,7 +477,7 @@ fun SystemTab(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Agent-Turns Limit (1–200)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
+                                    Text("Agent-Turns Limit (1–500)", style = MaterialTheme.typography.labelMedium, color = AmoledColors.Cyan)
                                     StatusBadge("${cfg.maxSteps} Turns", AmoledColors.Violet)
                                 }
                                 Row(
@@ -493,16 +493,16 @@ fun SystemTab(
                                     }
                                 }
                                 Slider(
-                                    value = cfg.maxSteps.toFloat().coerceIn(1f, 200f),
+                                    value = cfg.maxSteps.toFloat().coerceIn(1f, 500f),
                                     onValueChange = {
-                                        val v = it.toInt().coerceIn(1, 200)
+                                        val v = it.toInt().coerceIn(1, 500)
                                         sysTurnsInput = v.toString()
                                         vm.updateSettings { s -> s.copy(maxSteps = v) }
                                     },
                                     onValueChangeFinished = {
                                         vm.setMaxSteps(sysTurnsInput.toIntOrNull() ?: cfg.maxSteps)
                                     },
-                                    valueRange = 1f..200f
+                                    valueRange = 1f..500f
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -512,12 +512,12 @@ fun SystemTab(
                                     OutlinedTextField(
                                         value = sysTurnsInput,
                                         onValueChange = { raw -> sysTurnsInput = raw.filter { it.isDigit() }.take(3) },
-                                        label = { Text("Eigene Turn-Anzahl (1–200)") },
+                                        label = { Text("Eigene Turn-Anzahl (1–500)") },
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Button(
-                                        onClick = { vm.setMaxSteps((sysTurnsInput.toIntOrNull() ?: cfg.maxSteps).coerceIn(1, 200)) },
+                                        onClick = { vm.setMaxSteps((sysTurnsInput.toIntOrNull() ?: cfg.maxSteps).coerceIn(1, 500)) },
                                         shape = RoundedCornerShape(12.dp)
                                     ) { Text("OK") }
                                 }
