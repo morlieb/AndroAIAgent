@@ -46,8 +46,8 @@ object ScreenTools {
         fun serviceEnabled(lang: String): ToolResult? =
             if (AgentAccessibilityService.isEnabled(context)) null else ToolResult(
                 false,
-                if (lang == "en") "AccessibilityService is not enabled. Open System → HyperOS → Screen control and enable AndroAIAgent Accessibility."
-                else "Accessibility-Service ist nicht aktiviert. System → HyperOS → Bildschirmsteuerung öffnen und den AndroAIAgent-Zugriff aktivieren."
+                if (lang == "en") "AccessibilityService is not enabled. In the AndroAIAgent app: bottom tab System (first section, top card 'Bildschirmsteuerung (opt-in)') → '1. Accessibility-Zugriff aktivieren', then enable AndroAIAgent in Android Settings."
+                else "Accessibility-Service ist nicht aktiviert. In der AndroAIAgent-App: Tab System (erste Sektion, oberste Karte 'Bildschirmsteuerung (opt-in)') → '1. Accessibility-Zugriff aktivieren' → AndroAIAgent in den Android-Einstellungen einschalten."
             )
 
         registry.register(ToolSpec(
@@ -81,7 +81,7 @@ object ScreenTools {
             keywordsEn = listOf("screenshot", "capture", "screen photo"),
             handler = { _, lang ->
                 if (!capture.isActive) {
-                    return@ToolSpec ToolResult(false, if (lang == "en") "No screen-capture session. Grant it first: System → HyperOS → Screen control → 'Bildschirmaufnahme erlauben'." else "Keine Bildschirmaufnahme-Sitzung. Bitte zuerst in System → HyperOS → Bildschirmsteuerung die Aufnahme erlauben.")
+                    return@ToolSpec ToolResult(false, if (lang == "en") "No screen-capture session. In the AndroAIAgent app: bottom tab System (first section, top card 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' and confirm the system prompt." else "Keine Bildschirmaufnahme-Sitzung. In der AndroAIAgent-App: Tab System (erste Sektion, oberste Karte 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' und die System-Abfrage bestätigen.")
                 }
                 val jpeg = capture.captureJpeg()
                     ?: return@ToolSpec ToolResult(false, if (lang == "en") "Screenshot failed (no frame available)." else "Screenshot fehlgeschlagen (kein Frame verfügbar).")
