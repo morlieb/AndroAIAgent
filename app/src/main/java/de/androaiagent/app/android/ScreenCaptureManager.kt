@@ -31,27 +31,35 @@ class ScreenCaptureManager(private val context: Context) {
     }
 
     /**
-     * Starts the foreground capture service and waits briefly for the session
-     * to come up, so callers get a truthful Started/Failed result.
+     * Starts the foreground capture service and reports back on a worker thread.
+     * Must NOT block the caller: the service's onStartCommand runs on the main
+     * thread of this process, so polling from the main thread would deadlock
+     * the very session start we are waiting for.
      */
-    fun start(resultCode: Int, data: Intent): ScreenCaptureStartResult {
+    fun startAsync(resultCode: Int, data: Intent, onResult: (ScreenCaptureStartResult) -> Unit) {
         ScreenCaptureService.Session.lastError = null
         ScreenCaptureService.startCapture(context, resultCode, data)
-        val deadline = System.currentTimeMillis() + 4000
-        while (System.currentTimeMillis() < deadline) {
-            if (ScreenCaptureService.Session.isActive) {
-                return ScreenCaptureStartResult.Started
+        Thread {
+            val deadline = System.currentTimeMillis() + 8000
+            while (System.currentTimeMillis() < deadline) {
+                if (ScreenCaptureService.Session.isActive) {
+                    onResult(ScreenCaptureStartResult.Started)
+                    return@Thread
+                }
+                val error = ScreenCaptureService.Session.lastError
+                if (error != null) {
+                    onResult(ScreenCaptureStartResult.Failed(error))
+                    return@Thread
+                }
+                Thread.sleep(150)
             }
-            val error = ScreenCaptureService.Session.lastError
-            if (error != null) {
-                return ScreenCaptureStartResult.Failed(error)
-            }
-            Thread.sleep(150)
-        }
-        return ScreenCaptureStartResult.Failed(
-            if (ScreenCaptureService.Session.lastError != null) ScreenCaptureService.Session.lastError!!
-            else "Sitzung kam nicht rechtzeitig hoch (Timeout)."
-        )
+            onResult(
+                ScreenCaptureStartResult.Failed(
+                    if (ScreenCaptureService.Session.lastError != null) ScreenCaptureService.Session.lastError!!
+                    else "Sitzung kam nicht rechtzeitig hoch (Timeout) — Dienst wurde nicht gestartet."
+                )
+            )
+        }.start()
     }
 
     fun stop() {
