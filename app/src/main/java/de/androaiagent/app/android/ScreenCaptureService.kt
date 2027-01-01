@@ -107,20 +107,42 @@ class ScreenCaptureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Bildschirmaufnahme",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "AndroAIAgent nimmt den Bildschirm für screen_screenshot auf."
-            }
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .createNotificationChannel(channel)
+        ensureChannel()
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Bildschirmaufnahme",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "AndroAIAgent nimmt den Bildschirm für screen_screenshot auf."
         }
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .createNotificationChannel(channel)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // CRITICAL: startForeground() must be called first, before anything else.
+        // Android kills the app with ForegroundServiceDidNotStartInTimeException
+        // if the deadline expires without it — any exception in parsing or
+        // notification building beforehand would trigger exactly that crash.
+        val foregroundOk = runCatching {
+            ensureChannel()
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            true
+        }.getOrDefault(false)
+        if (!foregroundOk) {
+            Session.lastError = "Foreground-Service konnte nicht gestartet werden."
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             Session.clear()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -135,19 +157,7 @@ class ScreenCaptureService : Service() {
         }
         if (resultCode == -1 || data == null) {
             Session.lastError = "Keine Consent-Daten erhalten."
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        // Must be running as a mediaProjection foreground service BEFORE getMediaProjection().
-        val notification = buildNotification()
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-            } else {
-                startForeground(NOTIF_ID, notification)
-            }
-        } catch (e: Exception) {
-            Session.lastError = "Foreground-Service konnte nicht gestartet werden: ${e::class.simpleName}: ${e.message}"
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
