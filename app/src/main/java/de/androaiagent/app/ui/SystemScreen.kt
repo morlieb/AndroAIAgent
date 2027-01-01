@@ -1189,7 +1189,7 @@ private fun ScreenControlCard(state: UiState, onRequestScreenCapture: () -> Unit
                 )
             }
             Text(
-                "Der Agent sieht den Bildschirm (UI-Baum) und bedient andere Apps per Tap, Eingabe und Navigation — nur mit deiner Freigabe je Aktion. Dazu: 1) Accessibility-Zugriff aktivieren, 2) Bildschirmaufnahme erlauben (einmalig). Die Aufnahme-Sitzung bleibt nur aktiv, solange die AndroAIAgent-App läuft — HyperOS beendet Hintergrund-Apps gern, dann bitte Schritt 2 erneut. Sensible Apps (Banken, Passwörter, Authenticator) sind immer gesperrt.",
+                "Der Agent sieht den Bildschirm (UI-Baum) und bedient andere Apps per Tap, Eingabe und Navigation — nur mit deiner Freigabe je Aktion. Dazu: 1) Accessibility-Zugriff aktivieren, 2) Bildschirmaufnahme erlauben (einmalig). Im System-Dialog danach Geltungsbereich 'Gesamten Bildschirm teilen' wählen und auf 'Bildschirm teilen' tippen — nur so sieht der Agent auch Spiele (Canvas) und kann zwischen Apps wechseln. Die Aufnahme-Sitzung bleibt nur aktiv, solange die AndroAIAgent-App läuft — HyperOS beendet Hintergrund-Apps gern, dann bitte Schritt 2 erneut. Sensible Apps (Banken, Passwörter, Authenticator) sind immer gesperrt.",
                 style = MaterialTheme.typography.bodySmall,
                 color = AmoledColors.TextSecondary
             )
