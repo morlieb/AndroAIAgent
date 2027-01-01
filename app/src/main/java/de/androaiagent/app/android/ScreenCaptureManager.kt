@@ -33,8 +33,12 @@ class ScreenCaptureManager(private val context: Context) {
     private var imageReader: ImageReader? = null
     private var width = 0
     private var height = 0
+    private val prefs = context.getSharedPreferences("androaiagent_screen_capture", Context.MODE_PRIVATE)
 
     val isActive: Boolean get() = projection != null && virtualDisplay != null
+
+    /** True if consent was ever granted (survives process death — MediaProjection itself does not). */
+    val wasGranted: Boolean get() = prefs.getBoolean("was_granted", false)
 
     fun createConsentIntent(): Intent? {
         val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
@@ -48,6 +52,7 @@ class ScreenCaptureManager(private val context: Context) {
             ?: return
         val mp = runCatching { manager.getMediaProjection(resultCode, data) }.getOrNull() ?: return
         projection = mp
+        prefs.edit().putBoolean("was_granted", true).commit()
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)

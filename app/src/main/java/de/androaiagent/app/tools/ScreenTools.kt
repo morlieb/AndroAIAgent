@@ -66,7 +66,40 @@ object ScreenTools {
                 if (ScreenSafety.isSensitivePackage(snap.packageName)) {
                     return@ToolSpec ToolResult(false, "Sensible App im Vordergrund (${snap.packageName}) — Lesen gesperrt.")
                 }
-                ToolResult(true, ScreenSafety.formatSnapshot(snap))
+                val formatted = ScreenSafety.formatSnapshot(snap)
+                if (snap.nodes.isEmpty() && snap.packageName.isNotBlank() &&
+                    snap.packageName !in setOf("android", "com.android.systemui", "com.miui.home")
+                ) {
+                    // Canvas/OpenGL apps (games) have no Accessibility tree — this is
+                    // normal rendering, not an anti-cheat block. Say so explicitly.
+                    return@ToolSpec ToolResult(
+                        true,
+                        "$formatted\nHinweis: 0 UI-Elemente in '${snap.packageName}' — Canvas/OpenGL-App (z. B. Spiel): kein Accessibility-Baum vorhanden, kein Anti-Cheat-Hinweis. Sicht nur per screen_screenshot (Vision) oder Koordinaten-Taps (screen_tap mit x/y)."
+                    )
+                }
+                ToolResult(true, formatted)
+            }
+        ))
+
+        registry.register(ToolSpec(
+            name = "screen_capture_status", category = "screen",
+            permission = PermissionLevel.READ_ONLY, actionTier = ActionTier.READ_ONLY,
+            descriptionDe = "Zeigt Zustand der Bildschirmaufnahme (Sitzung aktiv/abgelaufen/nie erteilt) und Accessibility-Aktivierung.",
+            descriptionEn = "Shows screen-capture session state (active/expired/never granted) and Accessibility activation.",
+            params = emptyList(),
+            keywordsDe = listOf("bildschirmaufnahme", "sitzung", "status", "berechtigung"),
+            keywordsEn = listOf("capture", "session", "status", "permission"),
+            handler = { _, lang ->
+                val a11y = AgentAccessibilityService.isEnabled(context)
+                val state = when {
+                    capture.isActive -> if (lang == "en") "ACTIVE" else "AKTIV"
+                    capture.wasGranted -> if (lang == "en") "EXPIRED (app was stopped/killed — grant again)" else "ABGELAUFEN (App wurde beendet/gestoppt — bitte erneut erteilen)"
+                    else -> if (lang == "en") "NEVER GRANTED" else "NICHT ERTEILT"
+                }
+                ToolResult(
+                    true,
+                    "Bildschirmaufnahme: $state · Accessibility: ${if (a11y) "aktiviert" else "nicht aktiviert"} · Gerätesteuerung: ${if (settingsProvider().deviceControlAllowed) "an" else "aus"}"
+                )
             }
         ))
 
@@ -81,7 +114,17 @@ object ScreenTools {
             keywordsEn = listOf("screenshot", "capture", "screen photo"),
             handler = { _, lang ->
                 if (!capture.isActive) {
-                    return@ToolSpec ToolResult(false, if (lang == "en") "No screen-capture session. In the AndroAIAgent app: bottom tab System (first section, top card 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' and confirm the system prompt." else "Keine Bildschirmaufnahme-Sitzung. In der AndroAIAgent-App: Tab System (erste Sektion, oberste Karte 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' und die System-Abfrage bestätigen.")
+                    val expired = capture.wasGranted
+                    return@ToolSpec ToolResult(
+                        false,
+                        if (expired) {
+                            if (lang == "en") "Screen-capture session expired (app was stopped/killed). Grant it again: bottom tab System (first section, top card 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' and confirm the system prompt."
+                            else "Bildschirmaufnahme-Sitzung abgelaufen (App wurde beendet/gestoppt). Bitte erneut erteilen: Tab System (erste Sektion, oberste Karte 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' und die System-Abfrage bestätigen."
+                        } else {
+                            if (lang == "en") "No screen-capture session yet. Grant it first: bottom tab System (first section, top card 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' and confirm the system prompt."
+                            else "Noch keine Bildschirmaufnahme-Sitzung. Bitte zuerst erteilen: Tab System (erste Sektion, oberste Karte 'Bildschirmsteuerung (opt-in)') → '2. Bildschirmaufnahme erlauben' und die System-Abfrage bestätigen."
+                        }
+                    )
                 }
                 val jpeg = capture.captureJpeg()
                     ?: return@ToolSpec ToolResult(false, if (lang == "en") "Screenshot failed (no frame available)." else "Screenshot fehlgeschlagen (kein Frame verfügbar).")

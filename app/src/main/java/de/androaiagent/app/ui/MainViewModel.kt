@@ -138,7 +138,10 @@ data class UiState(
     val coEditVersions: List<de.androaiagent.app.data.DocumentVersion> = emptyList(),
     val coEditVersionsForSlug: String = "",
     // Nextcloud WebDAV upload
-    val nextcloudStatus: String = "Nicht geprüft"
+    val nextcloudStatus: String = "Nicht geprüft",
+    // Screen capture session (MediaProjection)
+    val screenCaptureActive: Boolean = false,
+    val screenCaptureWasGranted: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -1137,6 +1140,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = de.androaiagent.app.core.nextcloud.NextcloudClient(config, { cfg.networkMode to cfg.hasApiKey }).checkStatus()
             _state.update { it.copy(nextcloudStatus = result.message) }
             toast(result.message)
+        }
+    }
+
+    fun onScreenCaptureGranted() {
+        refreshScreenCaptureState()
+        toast("Bildschirmaufnahme-Sitzung aktiv — bleibt aktiv, solange die App läuft.")
+    }
+
+    fun refreshScreenCaptureState() {
+        _state.update {
+            it.copy(
+                screenCaptureActive = container.screenCapture.isActive,
+                screenCaptureWasGranted = container.screenCapture.wasGranted
+            )
         }
     }
 

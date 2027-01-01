@@ -177,6 +177,10 @@ class MainActivity : FragmentActivity() {
             val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                 if (res.resultCode == RESULT_OK && res.data != null) {
                     (application as AndroAIAgentApplication).container.screenCapture.start(res.resultCode, res.data!!)
+                    vm.onScreenCaptureGranted()
+                } else {
+                    vm.refreshScreenCaptureState()
+                    android.widget.Toast.makeText(this, "Bildschirmaufnahme nicht erlaubt.", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
             val requestScreenCapture: () -> Unit = {
@@ -566,6 +570,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         vm.refreshMcpAndPermissions()
+        vm.refreshScreenCaptureState()
     }
 
     override fun onNewIntent(intent: Intent) {

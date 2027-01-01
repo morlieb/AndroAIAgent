@@ -1184,12 +1184,12 @@ private fun ScreenControlCard(state: UiState, onRequestScreenCapture: () -> Unit
             ) {
                 Text("Bildschirmsteuerung (opt-in)", style = MaterialTheme.typography.titleMedium)
                 StatusBadge(
-                    if (state.settings.deviceControlAllowed) "ZULASSUNG AN" else "ZULASSUNG AUS",
-                    if (state.settings.deviceControlAllowed) AmoledColors.Amber else AmoledColors.TextMuted
+                    if (state.screenCaptureActive) "AUFNAHME AKTIV" else if (state.screenCaptureWasGranted) "AUFNAHME ABGELAUFEN" else "AUFNAHME AUS",
+                    if (state.screenCaptureActive) AmoledColors.Emerald else if (state.screenCaptureWasGranted) AmoledColors.Amber else AmoledColors.TextMuted
                 )
             }
             Text(
-                "Der Agent sieht den Bildschirm (UI-Baum) und bedient andere Apps per Tap, Eingabe und Navigation — nur mit deiner Freigabe je Aktion. Dazu: 1) Accessibility-Zugriff aktivieren, 2) Bildschirmaufnahme erlauben (einmalig). Sensible Apps (Banken, Passwörter, Authenticator) sind immer gesperrt.",
+                "Der Agent sieht den Bildschirm (UI-Baum) und bedient andere Apps per Tap, Eingabe und Navigation — nur mit deiner Freigabe je Aktion. Dazu: 1) Accessibility-Zugriff aktivieren, 2) Bildschirmaufnahme erlauben (einmalig). Die Aufnahme-Sitzung bleibt nur aktiv, solange die AndroAIAgent-App läuft — HyperOS beendet Hintergrund-Apps gern, dann bitte Schritt 2 erneut. Sensible Apps (Banken, Passwörter, Authenticator) sind immer gesperrt.",
                 style = MaterialTheme.typography.bodySmall,
                 color = AmoledColors.TextSecondary
             )
