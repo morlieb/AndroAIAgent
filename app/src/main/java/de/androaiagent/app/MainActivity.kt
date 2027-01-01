@@ -176,8 +176,13 @@ class MainActivity : FragmentActivity() {
             // MediaProjection screen-capture consent (one-time system prompt)
             val screenCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                 if (res.resultCode == RESULT_OK && res.data != null) {
-                    (application as AndroAIAgentApplication).container.screenCapture.start(res.resultCode, res.data!!)
-                    vm.onScreenCaptureGranted()
+                    when (val startResult = (application as AndroAIAgentApplication).container.screenCapture.start(res.resultCode, res.data!!)) {
+                        is de.androaiagent.app.android.ScreenCaptureStartResult.Started -> vm.onScreenCaptureGranted()
+                        is de.androaiagent.app.android.ScreenCaptureStartResult.Failed -> {
+                            vm.refreshScreenCaptureState()
+                            android.widget.Toast.makeText(this, "Bildschirmaufnahme fehlgeschlagen: ${startResult.reason}", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
                 } else {
                     vm.refreshScreenCaptureState()
                     android.widget.Toast.makeText(this, "Bildschirmaufnahme nicht erlaubt.", android.widget.Toast.LENGTH_SHORT).show()

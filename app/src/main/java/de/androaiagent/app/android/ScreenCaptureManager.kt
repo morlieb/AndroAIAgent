@@ -26,6 +26,11 @@ import java.io.FileOutputStream
  * token cost stays bounded. Without a granted session, capture() returns
  * null and tools tell the user to grant it in System → HyperOS.
  */
+sealed interface ScreenCaptureStartResult {
+    data object Started : ScreenCaptureStartResult
+    data class Failed(val reason: String) : ScreenCaptureStartResult
+}
+
 class ScreenCaptureManager(private val context: Context) {
 
     private var projection: MediaProjection? = null
@@ -46,26 +51,55 @@ class ScreenCaptureManager(private val context: Context) {
         return manager.createScreenCaptureIntent()
     }
 
-    fun start(resultCode: Int, data: Intent) {
-        stop()
+    fun start(resultCode: Int, data: Intent): ScreenCaptureStartResult {
         val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-            ?: return
-        val mp = runCatching { manager.getMediaProjection(resultCode, data) }.getOrNull() ?: return
+            ?: return ScreenCaptureStartResult.Failed("MediaProjectionManager nicht verfügbar.")
+        val mp = try {
+            manager.getMediaProjection(resultCode, data)
+        } catch (e: Exception) {
+            return ScreenCaptureStartResult.Failed("getMediaProjection fehlgeschlagen: ${e.message}")
+        } ?: return ScreenCaptureStartResult.Failed(
+            "System hat keine Aufnahme-Sitzung übergeben (Erlaubnis wurde nicht vollständig bestätigt — bitte Dialog bis 'Bildschirm teilen' bestätigen)."
+        )
+        // Only tear down a previous session once the new one is secured.
+        stop()
         projection = mp
         prefs.edit().putBoolean("was_granted", true).commit()
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)
-        width = metrics.widthPixels.coerceAtLeast(1)
-        height = metrics.heightPixels.coerceAtLeast(1)
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
-        virtualDisplay = mp.createVirtualDisplay(
-            "AndroAIAgentCapture",
-            width, height, metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface, null, Handler(Looper.getMainLooper())
-        )
+        @Suppress("DEPRECATION") runCatching { wm.defaultDisplay.getRealMetrics(metrics) }
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            val fallback = context.resources.displayMetrics
+            metrics.widthPixels = fallback.widthPixels
+            metrics.heightPixels = fallback.heightPixels
+            metrics.densityDpi = fallback.densityDpi
+        }
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            stop()
+            return ScreenCaptureStartResult.Failed("Bildschirmgröße konnte nicht ermittelt werden.")
+        }
+        width = metrics.widthPixels
+        height = metrics.heightPixels
+        return try {
+            val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            val display = mp.createVirtualDisplay(
+                "AndroAIAgentCapture",
+                width, height, metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface, null, Handler(Looper.getMainLooper())
+            )
+            if (display == null) {
+                stop()
+                ScreenCaptureStartResult.Failed("createVirtualDisplay lieferte null (HyperOS blockiert ggf. virtuelle Anzeigen).")
+            } else {
+                virtualDisplay = display
+                ScreenCaptureStartResult.Started
+            }
+        } catch (e: Exception) {
+            stop()
+            ScreenCaptureStartResult.Failed("createVirtualDisplay fehlgeschlagen: ${e.message}")
+        }
     }
 
     fun stop() {
