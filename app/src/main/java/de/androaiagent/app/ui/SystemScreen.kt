@@ -1204,6 +1204,19 @@ private fun ScreenControlCard(state: UiState, onRequestScreenCapture: () -> Unit
                 onClick = onRequestScreenCapture,
                 shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
             ) { Text("2. Bildschirmaufnahme erlauben") }
+            state.screenCaptureError?.let { err ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = AmoledColors.Crimson.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, AmoledColors.Crimson.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Fehler beim Starten der Aufnahme:", style = MaterialTheme.typography.labelLarge, color = AmoledColors.Crimson)
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextPrimary)
+                        Text("Tipp: Dialog bis 'Bildschirm teilen' bestätigen und Schritt 2 direkt erneut versuchen.", style = MaterialTheme.typography.bodySmall, color = AmoledColors.TextSecondary)
+                    }
+                }
+            }
             Text(
                 "Tools: screen_see, screen_screenshot, screen_tap, screen_type, screen_swipe, screen_back, screen_home, screen_open_app.",
                 style = MaterialTheme.typography.bodySmall,

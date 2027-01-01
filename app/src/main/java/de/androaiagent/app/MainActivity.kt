@@ -179,8 +179,7 @@ class MainActivity : FragmentActivity() {
                     when (val startResult = (application as AndroAIAgentApplication).container.screenCapture.start(res.resultCode, res.data!!)) {
                         is de.androaiagent.app.android.ScreenCaptureStartResult.Started -> vm.onScreenCaptureGranted()
                         is de.androaiagent.app.android.ScreenCaptureStartResult.Failed -> {
-                            vm.refreshScreenCaptureState()
-                            android.widget.Toast.makeText(this, "Bildschirmaufnahme fehlgeschlagen: ${startResult.reason}", android.widget.Toast.LENGTH_LONG).show()
+                            vm.onScreenCaptureFailed(startResult.reason)
                         }
                     }
                 } else {

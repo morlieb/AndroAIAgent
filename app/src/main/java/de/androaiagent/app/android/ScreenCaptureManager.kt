@@ -57,7 +57,7 @@ class ScreenCaptureManager(private val context: Context) {
         val mp = try {
             manager.getMediaProjection(resultCode, data)
         } catch (e: Exception) {
-            return ScreenCaptureStartResult.Failed("getMediaProjection fehlgeschlagen: ${e.message}")
+            return ScreenCaptureStartResult.Failed("getMediaProjection fehlgeschlagen: ${e::class.simpleName}: ${e.message}")
         } ?: return ScreenCaptureStartResult.Failed(
             "System hat keine Aufnahme-Sitzung übergeben (Erlaubnis wurde nicht vollständig bestätigt — bitte Dialog bis 'Bildschirm teilen' bestätigen)."
         )
@@ -98,7 +98,7 @@ class ScreenCaptureManager(private val context: Context) {
             }
         } catch (e: Exception) {
             stop()
-            ScreenCaptureStartResult.Failed("createVirtualDisplay fehlgeschlagen: ${e.message}")
+            ScreenCaptureStartResult.Failed("createVirtualDisplay fehlgeschlagen: ${e::class.simpleName}: ${e.message}")
         }
     }
 

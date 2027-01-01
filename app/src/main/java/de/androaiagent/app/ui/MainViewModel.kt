@@ -141,7 +141,8 @@ data class UiState(
     val nextcloudStatus: String = "Nicht geprüft",
     // Screen capture session (MediaProjection)
     val screenCaptureActive: Boolean = false,
-    val screenCaptureWasGranted: Boolean = false
+    val screenCaptureWasGranted: Boolean = false,
+    val screenCaptureError: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -1144,8 +1145,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onScreenCaptureGranted() {
+        _state.update { it.copy(screenCaptureError = null) }
         refreshScreenCaptureState()
         toast("Bildschirmaufnahme-Sitzung aktiv — bleibt aktiv, solange die App läuft.")
+    }
+
+    fun onScreenCaptureFailed(reason: String) {
+        _state.update { it.copy(screenCaptureError = reason) }
+        refreshScreenCaptureState()
+        toast("Bildschirmaufnahme fehlgeschlagen — Grund wird in der Karte angezeigt.")
     }
 
     fun refreshScreenCaptureState() {
