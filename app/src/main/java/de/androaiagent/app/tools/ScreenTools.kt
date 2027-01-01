@@ -133,13 +133,27 @@ object ScreenTools {
                     val b64 = Base64.getEncoder().encodeToString(jpeg)
                     val prompt = if (lang == "en") "Describe what is on this Android screen: visible app, texts, buttons, and what the user can do next. Be concise."
                     else "Beschreibe, was auf diesem Android-Bildschirm zu sehen ist: sichtbare App, Texte, Buttons und was der Nutzer als Nächstes tun kann. Kurz und präzise."
-                    val result = runCatching {
-                        runBlocking { openAiClientProvider().analyzeImageBase64(b64, prompt, cfg.modelOverride.ifBlank { null }) }
-                    }.getOrNull()
-                    if (result != null && result.content.isNotBlank()) {
-                        return@ToolSpec ToolResult(true, result.content)
+                    // The configured chat model may be text-only (vision 400/empty) — try
+                    // the override first, then other models from the server list.
+                    val candidates = linkedSetOf<String>().apply {
+                        if (cfg.modelOverride.isNotBlank()) add(cfg.modelOverride)
+                        runCatching { runBlocking { openAiClientProvider().listModels() } }.getOrNull()?.forEach { if (it.isNotBlank()) add(it) }
+                    }.take(3).toList().ifEmpty { listOf("") }
+                    var lastError: String? = null
+                    for (candidate in candidates) {
+                        val result = runCatching {
+                            runBlocking { openAiClientProvider().analyzeImageBase64(b64, prompt, candidate) }
+                        }.getOrElse { lastError = "${it::class.simpleName}: ${it.message}"; null }
+                        if (result != null && result.content.isNotBlank()) {
+                            return@ToolSpec ToolResult(true, result.content)
+                        }
+                        if (result != null) lastError = "Modell '$candidate' lieferte leere Antwort (kein Vision-Support?)"
                     }
-                    return@ToolSpec ToolResult(false, if (lang == "en") "Vision model did not describe the screenshot." else "Vision-Modell konnte den Screenshot nicht beschreiben.")
+                    val file = capture.saveLastCapture()
+                    return@ToolSpec ToolResult(
+                        false,
+                        "Vision-Modell konnte den Screenshot nicht beschreiben (Modelle versucht: ${candidates.joinToString()}). Letzter Fehler: ${lastError ?: "unbekannt"}. Screenshot gespeichert: ${file?.absolutePath ?: "nein"}. Prüfe, ob das aktive Modell Bilder unterstützt (z. B. ein Vision-Modell in den Einstellungen wählen)."
+                    )
                 }
                 val file = capture.saveLastCapture()
                 ToolResult(true, if (lang == "en") "Screenshot captured (${jpeg.size} bytes JPEG)${file?.let { ", saved to ${it.absolutePath}" } ?: ""}. Vision description requires an external API model; use screen_see for the UI tree instead."
