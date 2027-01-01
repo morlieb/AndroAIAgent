@@ -149,13 +149,16 @@ class ScreenCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+        // NOTE: Activity.RESULT_OK == -1, so -1 must never be used as a
+        // "missing extra" sentinel — check hasExtra() instead.
+        val hasResult = intent?.hasExtra(EXTRA_RESULT_CODE) == true
+        val resultCode = if (hasResult) intent.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_OK) else android.app.Activity.RESULT_CANCELED
         val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
         } else {
             @Suppress("DEPRECATION") intent?.getParcelableExtra<Intent>(EXTRA_DATA)
         }
-        if (resultCode == -1 || data == null) {
+        if (!hasResult || data == null) {
             Session.lastError = "Keine Consent-Daten erhalten."
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
