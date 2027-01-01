@@ -128,7 +128,8 @@ data class ChatMessageItem(
     val text: String,
     val trace: List<String>,
     val createdAtMs: Long,
-    val sessionId: String = "default"
+    val sessionId: String = "default",
+    val imagePath: String = ""
 )
 
 class AuditRepository(private val dbHelper: AgentDatabase) {
@@ -1291,7 +1292,7 @@ class ChatRepository(private val dbHelper: AgentDatabase) {
         db.update("chat_sessions", cv, "id = ?", arrayOf(sessionId))
     }
 
-    fun append(role: String, text: String, trace: List<String> = emptyList(), sessionId: String = "default") {
+    fun append(role: String, text: String, trace: List<String> = emptyList(), sessionId: String = "default", imagePath: String = "") {
         val cleanSession = sessionId.ifBlank { "default" }
         touchSession(cleanSession, autoTitleFromPrompt = if (role == "user") text else null)
         val cv = ContentValues().apply {
@@ -1300,6 +1301,7 @@ class ChatRepository(private val dbHelper: AgentDatabase) {
             put("role", role)
             put("text", text.take(8000))
             put("trace_json", JSONArray(trace).toString())
+            put("image_path", imagePath)
             put("created_at_ms", System.currentTimeMillis())
         }
         dbHelper.writableDatabase.insert("chat_messages", null, cv)
@@ -1315,6 +1317,7 @@ class ChatRepository(private val dbHelper: AgentDatabase) {
         val args = if (sessionId != null) arrayOf(sessionId, limit.toString()) else arrayOf(limit.toString())
         dbHelper.readableDatabase.rawQuery(query, args).use { c ->
             val sidIdx = c.getColumnIndex("session_id")
+            val imgIdx = c.getColumnIndex("image_path")
             while (c.moveToNext()) {
                 val arr = runCatching { JSONArray(c.getString(c.getColumnIndexOrThrow("trace_json"))) }.getOrDefault(JSONArray())
                 val tr = (0 until arr.length()).map { arr.optString(it) }
@@ -1325,7 +1328,8 @@ class ChatRepository(private val dbHelper: AgentDatabase) {
                         text = c.getString(c.getColumnIndexOrThrow("text")),
                         trace = tr,
                         createdAtMs = c.getLong(c.getColumnIndexOrThrow("created_at_ms")),
-                        sessionId = if (sidIdx >= 0) c.getString(sidIdx) ?: "default" else "default"
+                        sessionId = if (sidIdx >= 0) c.getString(sidIdx) ?: "default" else "default",
+                        imagePath = if (imgIdx >= 0) c.getString(imgIdx) ?: "" else ""
                     )
                 )
             }

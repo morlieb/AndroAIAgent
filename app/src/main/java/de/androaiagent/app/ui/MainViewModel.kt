@@ -707,7 +707,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             val mode = _state.value.settings.engineMode
-            // Analyse angehängtes Bild vor dem Agent-Turn (Vision-Modell oder ehrliche Metadaten).
+            // Persist attached image so it renders in the chat bubble (survives restart).
+            val savedImagePath = if (pending != null) {
+                runCatching {
+                    val dir = java.io.File(getApplication<Application>().filesDir, "screenshots").apply { mkdirs() }
+                    val file = java.io.File(dir, "user-${System.currentTimeMillis()}.jpg")
+                    java.io.FileOutputStream(file).use { it.write(java.util.Base64.getDecoder().decode(pending.base64Jpeg)) }
+                    file.absolutePath
+                }.getOrNull().orEmpty()
+            } else ""
             val imageContext = if (pending != null) {
                 runCatching {
                     if (mode == EngineMode.EXTERNAL_OPENAI_API) {
@@ -743,7 +751,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 container.repos.chat.append(
                     "user",
                     if (shared != null) "$effectivePrompt\n[Shared UNTRUSTED_DATA: ${shared.take(80)}…]" else effectivePrompt,
-                    sessionId = sessionId
+                    sessionId = sessionId,
+                    imagePath = savedImagePath
                 )
                 refreshAll()
                 val resp = container.agentEngine.runTurn(effectivePrompt, externalContext = shared)

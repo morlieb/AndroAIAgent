@@ -209,6 +209,7 @@ class AgentDatabase(context: Context) :
                 role TEXT NOT NULL,
                 text TEXT NOT NULL,
                 trace_json TEXT NOT NULL DEFAULT '[]',
+                image_path TEXT NOT NULL DEFAULT '',
                 created_at_ms INTEGER NOT NULL
             )
         """.trimIndent())
@@ -324,6 +325,19 @@ class AgentDatabase(context: Context) :
         }
         if (!hasSessionCol) {
             db.execSQL("ALTER TABLE chat_messages ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
+        }
+        var hasImageCol = false
+        db.rawQuery("PRAGMA table_info(chat_messages)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx) == "image_path") {
+                    hasImageCol = true
+                    break
+                }
+            }
+        }
+        if (!hasImageCol) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN image_path TEXT NOT NULL DEFAULT ''")
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at_ms)")
 

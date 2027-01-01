@@ -34,7 +34,8 @@ object ScreenTools {
         registry: ToolRegistry,
         capture: ScreenCaptureManager,
         settingsProvider: () -> AgentSettings,
-        openAiClientProvider: () -> OpenAiCompatClient
+        openAiClientProvider: () -> OpenAiCompatClient,
+        chatPoster: (text: String, imagePath: String) -> Unit = { _, _ -> }
     ) {
         fun gated(lang: String): ToolResult? =
             if (settingsProvider().deviceControlAllowed) null else ToolResult(
@@ -78,6 +79,48 @@ object ScreenTools {
                     )
                 }
                 ToolResult(true, formatted)
+            }
+        ))
+
+        registry.register(ToolSpec(
+            name = "screen_send_screenshot", category = "screen",
+            permission = PermissionLevel.READ_ONLY, actionTier = ActionTier.READ_ONLY,
+            isStateObservation = true,
+            descriptionDe = "Macht einen Screenshot und leitet ihn als Bild direkt in den Chat an den Nutzer weiter (mit Vision-Beschreibung, falls verfügbar).",
+            descriptionEn = "Takes a screenshot and forwards it as an image directly into the chat (with a vision description when available).",
+            params = emptyList(),
+            keywordsDe = listOf("screenshot senden", "bild senden", "zeig mir", "zeige"),
+            keywordsEn = listOf("send screenshot", "show me", "forward screenshot"),
+            handler = { _, lang ->
+                if (!capture.isActive) {
+                    return@ToolSpec ToolResult(
+                        false,
+                        if (lang == "en") "No screen-capture session. Grant it first: bottom tab System (first section, top card) → '2. Bildschirmaufnahme erlauben'."
+                        else "Keine Bildschirmaufnahme-Sitzung. Bitte zuerst erteilen: Tab System (erste Sektion, oberste Karte) → '2. Bildschirmaufnahme erlauben'."
+                    )
+                }
+                val jpeg = capture.captureJpeg()
+                    ?: return@ToolSpec ToolResult(false, if (lang == "en") "Screenshot failed." else "Screenshot fehlgeschlagen.")
+                val dir = java.io.File(context.filesDir, "screenshots").apply { mkdirs() }
+                val file = java.io.File(dir, "agent-${System.currentTimeMillis()}.jpg")
+                java.io.FileOutputStream(file).use { it.write(jpeg) }
+                val cfg = settingsProvider()
+                val description = if (cfg.engineMode == EngineMode.EXTERNAL_OPENAI_API) {
+                    val b64 = Base64.getEncoder().encodeToString(jpeg)
+                    val prompt = if (lang == "en") "Describe what is on this Android screen concisely."
+                    else "Beschreibe, was auf diesem Android-Bildschirm zu sehen ist, kurz und präzise."
+                    runCatching {
+                        runBlocking {
+                            val client = openAiClientProvider()
+                            client.analyzeImageBase64(b64, prompt, cfg.modelOverride.ifBlank { null }).content
+                        }
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                } else null
+                chatPoster(
+                    if (description != null) "📷 Screenshot:\n$description" else "📷 Screenshot aufgenommen.",
+                    file.absolutePath
+                )
+                ToolResult(true, if (lang == "en") "Screenshot forwarded into the chat." else "Screenshot wurde in den Chat weitergeleitet.")
             }
         ))
 

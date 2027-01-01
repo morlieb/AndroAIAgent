@@ -9,6 +9,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1009,6 +1015,43 @@ private fun OnboardingWelcomeCard(
 }
 
 @Composable
+private fun ChatImage(path: String) {
+    var bitmap by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var showFull by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(path) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                android.graphics.BitmapFactory.decodeFile(path, opts)
+            }.getOrNull()
+        }
+    }
+    val bmp = bitmap ?: return
+    androidx.compose.foundation.Image(
+        bitmap = bmp.asImageBitmap(),
+        contentDescription = "Bild",
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 300.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { showFull = true },
+        contentScale = ContentScale.Fit
+    )
+    if (showFull) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showFull = false }) {
+            androidx.compose.foundation.Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Bild vergrößert",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp)),
+                contentScale = ContentScale.Fit
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChatBubble(
     msg: ChatMessageItem,
     displayText: String = msg.text,
@@ -1047,6 +1090,9 @@ private fun ChatBubble(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                if (msg.imagePath.isNotBlank()) {
+                    ChatImage(msg.imagePath)
+                }
                 Text(
                     text = displayText,
                     style = MaterialTheme.typography.bodyMedium,

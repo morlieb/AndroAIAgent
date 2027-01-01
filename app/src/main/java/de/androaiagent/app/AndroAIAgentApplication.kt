@@ -166,7 +166,8 @@ class AppContainer(val app: Application) {
             registry = registry,
             capture = screenCapture,
             settingsProvider = { settingsStore.load() },
-            openAiClientProvider = { externalOpenAiClient }
+            openAiClientProvider = { externalOpenAiClient },
+            chatPoster = { text, imagePath -> repos.chat.append("assistant", text, imagePath = imagePath) }
         )
 
         agentEngine = AgentEngine(
